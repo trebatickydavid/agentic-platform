@@ -1,6 +1,6 @@
 # Agentic Platform
 
-[![CI](https://github.com/DejviDes/agentic-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/DejviDes/agentic-platform/actions/workflows/ci.yml)
+[![CI](https://github.com/trebatickydavid/agentic-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/trebatickydavid/agentic-platform/actions/workflows/ci.yml)
 
 **English** · [Slovenčina](docs/README.sk.md)
 
@@ -61,7 +61,7 @@ This release contains the **Core** edition. You pick what to turn on during setu
 ## Install: ask your AI
 
 ```bash
-git clone https://github.com/DejviDes/agentic-platform.git
+git clone https://github.com/trebatickydavid/agentic-platform.git
 cd agentic-platform
 claude
 ```
@@ -111,4 +111,4 @@ Agentic Platform is **source-available, not open source**. The [Agentic Platform
 - A fork on GitHub is fine for your own use and for proposing changes (pull requests). By sending a contribution you give the author the right to use it.
 - No warranty. Agents read and change files on your computer; you are responsible for approving their steps.
 
-The text in [LICENSE](LICENSE) is binding, this is only a summary. For other uses (redistribution, cooperation, companies) get in touch via [GitHub](https://github.com/DejviDes).
+The text in [LICENSE](LICENSE) is binding, this is only a summary. For other uses (redistribution, cooperation, companies) get in touch via [GitHub](https://github.com/trebatickydavid).

@@ -2,6 +2,10 @@
 
 Every release has its own version (a `vX.Y.Z` tag in the repository). Update with `npm run update`, which downloads only the changes and shows you what is new. Y goes up with new features, Z with fixes.
 
+## 0.4.1 (2026-12-16)
+
+- Links point to the new GitHub address of the project (README, clone command, license); the old address still redirects.
+
 ## 0.4.0 (2026-12-02)
 
 - The README has a short video showing Agentic Platform in action.

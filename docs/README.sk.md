@@ -1,6 +1,6 @@
 # Agentic Platform
 
-[![CI](https://github.com/DejviDes/agentic-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/DejviDes/agentic-platform/actions/workflows/ci.yml)
+[![CI](https://github.com/trebatickydavid/agentic-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/trebatickydavid/agentic-platform/actions/workflows/ci.yml)
 
 [English](../README.md) · **Slovenčina**
 
@@ -61,7 +61,7 @@ Toto vydanie obsahuje variant **Základ**. Čo zapnúť, si vyberieš pri nastav
 ## Inštalácia: povedz to svojej AI
 
 ```bash
-git clone https://github.com/DejviDes/agentic-platform.git
+git clone https://github.com/trebatickydavid/agentic-platform.git
 cd agentic-platform
 claude
 ```
@@ -110,4 +110,4 @@ Agentic Platform je **source-available, nie open source**. Platí [Agentic Platf
 - Fork na GitHube je v poriadku na vlastné používanie a na návrhy úprav (pull request). Kto pošle príspevok, dáva autorovi právo ho použiť.
 - Bez záruky. Agenti čítajú a menia súbory na tvojom počítači, za schvaľovanie ich krokov zodpovedáš ty.
 
-Platí anglický text v [LICENSE](../LICENSE), toto je iba zhrnutie. Na iné použitie (šírenie, spolupráca, firma) sa ozvi cez [GitHub](https://github.com/DejviDes).
+Platí anglický text v [LICENSE](../LICENSE), toto je iba zhrnutie. Na iné použitie (šírenie, spolupráca, firma) sa ozvi cez [GitHub](https://github.com/trebatickydavid).
