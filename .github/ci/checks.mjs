@@ -42,8 +42,8 @@ if (what === 'syntax') {
 } else if (what === 'tests') {
   // the list of unit tests lives in tests/check.mjs (const TESTS = [['Title', 'file'], ...]), a file missing in the package is skipped like there
   const src = fs.readFileSync(path.join(ROOT, 'tests', 'check.mjs'), 'utf8');
-  const block = src.slice(src.indexOf('const TESTS = ['), src.indexOf('for (const [title, file] of TESTS)'));
-  const tests = [...block.matchAll(/\['([^']+)',\s*'([\w-]+)'\]/g)].map((m) => ({ title: m[1], file: `tests/${m[2]}.test.mjs` }));
+  const from = src.indexOf('const TESTS = ['), block = src.slice(from, src.indexOf(']];', from));
+  const tests = [...block.matchAll(/\['([^']+)',\s*'([\w-]+)'/g)].map((m) => ({ title: m[1], file: `tests/${m[2]}.test.mjs` }));
   if (!tests.length) { console.log('FAIL no TESTS list found in tests/check.mjs'); process.exit(1); }
   const present = tests.filter((t) => fs.existsSync(path.join(ROOT, t.file)));
   for (const t of present) run(`${t.title} (${t.file})`, [t.file]);

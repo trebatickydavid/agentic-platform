@@ -45,7 +45,7 @@ const gitVersion = command('git', ['--version']);
 v.git = { installed: gitVersion !== null, appInGit: exists(path.join(APP, '.git')) };
 if (v.system.mac) {
   v.mac = {
-    xcodeTools: Boolean(command('xcode-select', ['-p'])),
+    xcodeTools: (() => { try { execFileSync('xcode-select', ['-p'], { stdio: 'ignore', timeout: 15000 }); return true; } catch { return false; } })(), // by the exit code: the error text is not a path
     uv: command('uv', ['--version']) !== null,
     ffmpeg: command('ffmpeg', ['-version']) !== null,
     service: exists(path.join(HOME, 'Library/LaunchAgents/local.agentic-platform.plist')),

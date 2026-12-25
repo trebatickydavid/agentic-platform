@@ -13,11 +13,11 @@
 
 1. **Klik na poschodie** otvorí kanceláriu: vedúci v strede, okolo neho zamestnanci.
 2. Napíš vedúcemu, čo treba. Agent pracuje priamo v priečinku projektu ako Claude Code.
-3. **Schvaľovanie:** keď chce agent niečo zapísať alebo spustiť, ukáže kartu s presným krokom. Povoliť / Zamietnuť. Ak chceš menej klikania, prepni režim pri poli na písanie:
-   - **Pýtať sa**: schvaľuješ všetko okrem čítania,
-   - **Úpravy bez pýtania**: zápisy súborov bez pýtania, príkazy sa pýtajú,
+3. **Schvaľovanie:** v režime Pýtať sa agent pred každým zápisom a príkazom ukáže kartu s presným krokom. Povoliť / Zamietnuť. Ak chceš menej klikania, prepni režim pri poli na písanie:
+   - **Pýtať sa** (predvolený): karta pred každou zmenou a príkazom, okrem čítacích a toho, čo povoľujú tvoje nastavenia Claude Code,
+   - **Úpravy bez pýtania**: zmeny súborov a jednoduché príkazy so súbormi (`mkdir`, `touch`) bez pýtania, ostatné príkazy sa pýtajú,
    - **Najprv plán**: agent najprv navrhne plán a nič nemení,
-   - **Auto**: agent pracuje sám, poistky platia stále.
+   - **Auto**: agent pracuje sám a pýta sa iba pri rizikových krokoch, poistky platia stále.
 4. **Model a effort** zmeníš tiež pri poli na písanie. Vyšší effort = dôkladnejšie, ale viac míňa z limitu.
 5. **Enter** pošle správu, **⌘↵** pošle hneď aj počas práce agenta.
 
@@ -31,7 +31,7 @@
 
 ## Pamäť a poznámky
 
-- Keď padne rozhodnutie, agent navrhne zápis kartou: **pravidlo** do `CLAUDE.md` projektu (ako v projekte pracovať) alebo **poznámku** do Mozgu či do priečinka projektu. Nič sa nezapíše bez tvojho kliknutia.
+- Keď padne rozhodnutie, agent navrhne zápis kartou: **pravidlo** do `CLAUDE.md` projektu (ako v projekte pracovať) alebo **poznámku** do Mozgu či do priečinka projektu. Navrhnutá poznámka sa zapíše až po tvojom kliknutí. Nočný Kronikár, ktorý upratuje poznámky sám, je vypnutý, kým ho nezapneš v Mozgu (kláves **G**).
 
 ## Keď nevieš, kam s úlohou
 

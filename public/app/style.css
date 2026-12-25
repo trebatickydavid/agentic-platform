@@ -412,6 +412,7 @@ body.realMode #limits:hover + #limitsTip, body.realMode #limitsTip:hover { displ
 .mdVisualO { height: 220px; transition: height .15s; }
 .mdVisualO > iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
 .mdVisual.video .mdVisualO { height: auto; aspect-ratio: 16 / 9; background: #000; }
+.mdVisual.video .mdVisualO:has(> .mdVisualLoad) { display: grid; place-items: center; background: var(--soft); }
 .mdVisual.video.high .mdVisualO { aspect-ratio: 9 / 16; max-height: 560px; margin: 0 auto; }
 .mdVisual.video .mdVisualO > video, .mdVisual.video .mdVisualO > img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .mdVisualPending { padding: 18px 12px; color: var(--muted); font-size: 12.5px; }

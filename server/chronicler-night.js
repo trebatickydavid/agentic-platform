@@ -5,7 +5,7 @@
 // → addQuestion). Questions are in data/chronicler-questions.json, the app shows them in the Brain (GET /api/brain → questions), the answer goes through
 // a POST to the answer endpoint in the Brain (only a click in the app, not from mobile). After a while (DELAY) the server sends the answers to the Chronicler in one short run.
 // The Chronicler may write only to the floors' notes targets from the latest material and to files of answered questions (canWrite,
-// writeOnly floors), never personal parts of the brain, the journal or finances. Scheduler: data/chronicler-plan.json (on by default), modeled on postman.js.
+// writeOnly floors), never personal parts of the brain, the journal or finances. Scheduler: data/chronicler-plan.json (off by default), modeled on postman.js.
 // Beware of the circular import with agents.js: values from agents.js are used only inside functions.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -166,7 +166,7 @@ export async function start(u = TASK) {
   if (!d.floors.length) throw error(t('server.chronicler.noneOnDoing'), 409);
   return scheduler.start(u, 'manual');
 }
-export const toggle = (u, enabled) => { scheduler.toggle(u || TASK, enabled === true); return chroniclerState(); };
+export const toggle = (u, enabled) => { if (enabled === true && !Q.optIn) { Q.optIn = true; saveQuestions(); } scheduler.toggle(u || TASK, enabled === true); return chroniclerState(); };
 export function chroniclerSchedule(t = new Date()) { return scheduler.schedule(t); } // function declaration (circular imports via tower.js)
 export function chroniclerState(t = new Date()) {
   const x = scheduler.status(t)[0];
@@ -258,8 +258,7 @@ export function setChronicler(o) {
   const hr = Date.now() - 14 * 864e5;
   for (const q of Q.questions) if (q.status === 'pending' && q.when < hr) { q.status = 'cancelled'; q.expired = true; } // unanswered for 14 days
   saveQuestions();
-  const fresh = !fs.existsSync(path.join(DATA, 'chronicler-plan.json'));
   scheduler.set(o);
-  if (fresh) scheduler.toggle(TASK, true); // on by default (a missed run is not caught up)
+  if (!Q.optIn && scheduler.status()[0].enabled) scheduler.toggle(TASK, false); // up to 0.4.1 it was turned on without asking: only a switch by the user keeps it on
   if (Q.questions.some((q) => q.status === 'answered' && !q.sent)) scheduleSend(90e3); // answers from before the restart
 }

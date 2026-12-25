@@ -72,7 +72,7 @@ export const MODES = [
   { id: 'plan', get name() { return tl('server.mode.plan.name'); }, get description() { return tl('server.mode.plan.description'); } },
   { id: 'auto', name: 'Auto', get description() { return tl('server.mode.auto.description'); } },
 ];
-const PRESET = { model: 'claude-opus-5-5', effort: 'medium', mode: 'auto' }; // 2026-11-10: all new conversations default to Auto (the user's decision)
+const PRESET = { model: 'claude-opus-5-5', effort: 'medium', mode: 'default' }; // Ask by default (0.4.2): a new user sees every write and command first; Auto for everything = "agents": { "mode": "auto" } in world.json
 const validModel = normalizeModel; // an old id (claude-fable-5-1) moves to the newest of its family
 const validEffort = (e) => (EFFORTS.includes(e) ? e : null);
 const validMode = (r) => (MODES.some((x) => x.id === r) ? r : null);

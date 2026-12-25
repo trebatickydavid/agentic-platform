@@ -24,7 +24,7 @@
 
 - **Mesto z tvojich priečinkov.** Nič neprepisuješ ručne: Mesto si projekty nájde samo a podľa sessions Claude Code vie, kde sa pracovalo. Neaktívne projekty idú do archívu.
 - **Tím agentov na každom poschodí.** Vedúci ti navrhne zamestnancov podľa projektu (napr. „Testy“, „Dokumentácia“), prijmeš ich kliknutím. Sú to obyčajné súbory `.claude/agents/*.md`, fungujú aj v samotnom Claude Code.
-- **Schvaľovanie kartami a poistky.** Každý zápis či príkaz vidíš vopred. Poistky (žiadne mazanie natrvalo, žiadny push bez teba, agent si sám nemení pravidlá) platia aj v režime Auto.
+- **Schvaľovanie kartami a poistky.** V režime Pýtať sa (predvolený pre nové konverzácie) agent ukáže kartu skôr, než zmení súbor alebo spustí príkaz, okrem toho, čo už povoľujú tvoje nastavenia Claude Code. Ostatné režimy sa pýtajú menej. Poistky proti bežným chybám (push na zakázané servery, zásah do dát appky, v režimoch bez kariet aj mazanie natrvalo) rozpoznávajú súbory a príkazy, nie sú to uzavreté prostredie (sandbox): [SECURITY.md](../.github/SECURITY.md).
 - **Mozog.** Ak máš poznámky (trezor Obsidianu alebo priečinok s markdown), sú v strede mesta a agenti do nich navrhujú zápisy rozhodnutí.
 - **Pracovňa, router, dispečing.** Všetky konverzácie na jednej obrazovke, „Čo treba spraviť?“ ti nájde správne poschodie, viac úloh naraz sa rozdelí medzi tímy.
 - **Riadiaca centrála.** Mesto si vieš upraviť rozhovorom s jeho vlastným agentom.
@@ -56,7 +56,7 @@ Toto vydanie obsahuje variant **Základ**. Čo zapnúť, si vyberieš pri nastav
 - **Node.js 22+**
 - **Claude Code** prihlásený tvojím predplatným Claude (Pro alebo Max): `claude auth login`. Mesto nepoužíva API kľúč.
 - git (odporúčané; Riadiaca centrála a aktualizácie ho potrebujú)
-- Systém: **macOS je otestovaný denným používaním.** Každá zmena navyše prejde automatickými kontrolami na Linuxe, Windowse a macOS (inštalácia, skúška servera, unit testy; odznak CI hore). Linux a Windows (odporúčané WSL 2) nastaví AI sprievodca; veci iba pre Mac (zámok Touch ID, notifikácie systému, spánok Macu, služba launchd, diktovanie) sa tam vypnú.
+- Systém: **macOS je otestovaný denným používaním.** Každá zmena navyše prejde automatickými kontrolami na Linuxe, Windowse a macOS (inštalácia, skúška servera, unit testy; odznak CI hore). Linux a Windows (odporúčané WSL 2) nastaví AI sprievodca; veci iba pre Mac (zámok Touch ID, notifikácie systému, spánok Macu, služba launchd, diktovanie) sa tam vypnú. Bez zámku môže appku otvoriť každý, kto sa vie na tom počítači prihlásiť.
 
 ## Inštalácia: povedz to svojej AI
 
@@ -78,7 +78,7 @@ npm start                          # http://localhost:4747
 
 ## Aktualizácia
 
-Nové verzie vychádzajú zhruba raz týždenne (zoznam je v [CHANGELOG.md](../CHANGELOG.md), po anglicky).
+Nové verzie vychádzajú nepravidelne (zoznam je v [CHANGELOG.md](../CHANGELOG.md), po anglicky).
 
 ```bash
 npm run update -- --verify   # čo je nové (nič nemení)
@@ -89,7 +89,7 @@ Tvoje nastavenie (`world.json`, `data/`, tímy v tvojich priečinkoch) ostáva b
 
 ## Súkromie
 
-Všetko beží iba na tvojom počítači (`127.0.0.1`). Tvoje cesty sú vo `world.json`, konverzácie a povolenia v `data/`, oboje je v `.gitignore`. Mesto neposiela nikam nič okrem toho, čo posiela samotný Claude Code. Bezpečnostný model: [SECURITY.md](../.github/SECURITY.md) (po anglicky).
+Všetko beží iba na tvojom počítači (`127.0.0.1`). Tvoje cesty sú vo `world.json`, konverzácie a povolenia v `data/`, oboje je v `.gitignore`. Appka tvoje dáta nikam neposiela, Claude Code komunikuje s Anthropicom ako zvyčajne. Stránka si načíta 3D knižnicu z jsDelivr a písma z Google Fonts, takže tieto dve služby vidia požiadavku z tvojho prehliadača. Obrázky a videá, na ktoré agent odkáže v odpovedi, sa načítajú až po tvojom kliknutí. Bezpečnostný model: [SECURITY.md](../.github/SECURITY.md) (po anglicky).
 
 ## Dokumentácia
 

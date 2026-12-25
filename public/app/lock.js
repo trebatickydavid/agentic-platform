@@ -71,6 +71,7 @@ export function lock(server = true) {
 export async function waitForUnlock() {
   try {
     const d = await (await povFetch('/api/lock/state', key ? { headers: { 'x-city-key': key } } : undefined)).json();
+    if (d.disabled) document.querySelector('#setMenu [data-nm="lock"]')?.remove(); // no lock on this computer: the menu must not pretend there is one
     if (d.unlocked) { external = !key; return; }
   } catch { return; } // the server is not running (demo without a server): nothing to protect
   key = ''; sessionStorage.removeItem(KEY_SS); locked = true;

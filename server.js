@@ -41,6 +41,7 @@ import { virtualFloor } from './server/virtual-floors.js';
 import { dispatcherContext, setDispatch, verifyTasks, prepareTask, splitTasks, decideTask, startTask, dispatchState, cancelTask } from './server/dispatch.js';
 import { IS_MAC } from './server/platform.js';
 import { LOCK_DISABLED, activity, initLock, unlock, verifyKey, lastCardActivity, watchStream, lock } from './server/lock.js';
+import { addClient, clients, sendAll } from './server/streams.js'; // open event streams
 import * as notch from './server/notch.js'; // native macOS app Agentic Notch: pairing, session by signature, presence, navigation (2026-11-29)
 import { exist as existFiles, rawHeaders, filePreview, setFiles, open as openFile, rawFile } from './server/files.js'; // file preview from the chat
 
@@ -66,7 +67,7 @@ const SELFTEST = process.argv.includes('--selftest') || process.argv.includes('-
     } catch (e) { console.error('migration failed, nothing changed: ' + e.message); process.exit(1); }
   }
 }
-initLock(ROOT, { selftest: SELFTEST }); // City lock: tab key after Touch ID, 8 min of inactivity (lock.js)
+initLock(ROOT, { selftest: SELFTEST, mode: loadSetting(path.join(ROOT, 'world.json')).lock }); // City lock: tab key after Touch ID, 8 min of inactivity (lock.js); `lock` in world.json: "auto" | true | false
 if (!SELFTEST) fs.mkdirSync(DATA, { recursive: true });
 
 // ---------- world: buildings and floors ----------
@@ -92,7 +93,6 @@ const allFloor = () => [...world.buildings.flatMap((b) => [...b.floors, ...b.arc
 
 // ---------- SSE ----------
 
-const clients = new Set();
 // macOS notifications from the server when no open app window shows them itself (os-notifications.js)
 const onStatusConv = watchStates({
   port: PORT, floor: (k) => findFloor(k.floor),
@@ -104,11 +104,10 @@ const onStatusConv = watchStates({
 });
 // City tabs only (not the phone, not the notch): res.who is set when /api/events opens
 const cityTabs = () => [...clients].filter((r) => r.who === 'city').length;
-function sendToCity(event) { const row = `data: ${JSON.stringify(event)}\n\n`; let n = 0; for (const res of clients) if (res.who === 'city') { res.write(row); n++; } return n; }
+const sendToCity = (event) => sendAll(`data: ${JSON.stringify(event)}\n\n`, 'city');
 function emit(event) {
   if (event.kind === 'conv') { try { onStatusConv(event.conv); } catch (e) { console.warn('notification:', e.message); } try { recomputeSleep(); } catch (e) { console.warn('sleep:', e.message); } } // a conversation state change immediately recomputes Mac sleep
-  const row = `data: ${JSON.stringify(event)}\n\n`;
-  for (const res of clients) res.write(row);
+  sendAll(`data: ${JSON.stringify(event)}\n\n`);
 }
 
 notch.setNotch({ file: path.join(DATA, 'notch.json'), emit, toCity: sendToCity }); // Agentic Notch: devices in data/notch.json (read lazily, nothing is written in --selftest)
@@ -165,7 +164,7 @@ setInterval(() => {
   if (clients.size) { withoutClient = Date.now(); loadLimits(emitLimits); }
   else if (Date.now() - withoutClient > 10 * 60 * 1000) stopLimits();
 }, 60 * 1000);
-setInterval(() => { for (const res of clients) res.write(': tik\n\n'); }, 25000);
+setInterval(() => sendAll(': tik\n\n'), 25000);
 watchApp(ROOT, emit); // Control center: frontend change → SSE `app` (the app reloads itself), server code → `controlCenter`
 
 function verifyLogin() {
@@ -235,6 +234,12 @@ function selectFolder() {
     resolve({ path: c });
   }));
 }
+
+// app pages and files: never inside a frame of a foreign page (a click on Allow could be lured out there, outside macOS there is no lock);
+// frame-src: a visual in the chat cannot send its content away by going to a foreign address
+const PAGE = { 'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "frame-ancestors 'self'; frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; object-src 'none'; base-uri 'self'", 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
+// a file that disappears or cannot be read ends only this response
+const stream = (file, res) => { fs.createReadStream(file).on('error', () => res.destroy()).pipe(res); };
 
 // JSON body, at most 40 MB (a message may carry screenshots as base64)
 function body(req) {
@@ -307,7 +312,8 @@ const handler = async (req, res) => { // also for the mobile gateway (gateway.js
   if (!req.fromMobile && (!allowed.includes(host) || (req.method !== 'GET' && req.method !== 'HEAD' && ((origin && !allowed.some((h) => origin === `http://${h}`)) || (site && site !== 'same-origin' && site !== 'none'))))) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(t('server.http.banned'));
   }
-  const url = new URL(req.url, `http://${host}`);
+  let url; // an address like "//" is not valid; without this check one such request, also from a foreign web page, stopped the whole server
+  try { url = new URL(req.url, `http://${host}`); } catch { res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(t('server.http.notFound')); }
   const post = req.method === 'POST', route = url.pathname, q = (k) => url.searchParams.get(k);
   // Agentic Notch (notch.js): its own API before the city lock; the ordinary /api/* routes with X-Notch-Token get req.fromMobile like a phone (token + session, allowed routes only).
   // The Host check above has already run (not through the mobile gateway: it sets req.fromMobile itself and this block is skipped).
@@ -363,7 +369,7 @@ const handler = async (req, res) => { // also for the mobile gateway (gateway.js
       res.notif = q('notif') === '1'; // an app window with 🔔 on and browser notifications allowed shows them itself
       res.who = req.fromMobile ? (req.fromMobile.notch ? 'notch' : 'mobile') : 'city';
       if (req.fromMobile?.notch) notch.watchStream(res, req.fromMobile.id); // the notch stream ends when the device is removed
-      clients.add(res); withoutClient = Date.now(); if (!req.fromMobile) watchStream(req, url, res);
+      addClient(res); withoutClient = Date.now(); if (!req.fromMobile) watchStream(req, url, res);
       if (res.who === 'city') { const nav = notch.takePending(); if (nav) res.write(`data: ${JSON.stringify(nav)}\n\n`); } // navigation from the notch that found no City tab (30 s) // the mobile stream is closed by the gateway when the session expires
       if (!LIMITS.time || Date.now() - LIMITS.time > 55000) loadLimits(emitLimits);
       req.on('close', () => clients.delete(res));
@@ -438,7 +444,7 @@ const handler = async (req, res) => { // also for the mobile gateway (gateway.js
       const s = image(q('id') || '');
       if (!s) { res.writeHead(404); return res.end(t('server.http.notFound')); }
       res.writeHead(200, { 'Content-Type': TYPES[path.extname(s)] || 'application/octet-stream', 'Cache-Control': 'private, max-age=31536000, immutable' });
-      return fs.createReadStream(s).pipe(res);
+      return stream(s, res);
     }
     if (post && route === '/api/attachment') { // file upload: body = content, ?title= original name
       try { return json(res, 200, saveAttachment(q('title'), await bodyBin(req, 50e6, t('server.http.file50')))); }
@@ -460,7 +466,7 @@ const handler = async (req, res) => { // also for the mobile gateway (gateway.js
       const type = ext === '.pdf' ? 'application/pdf' : ['.png', '.jpg', '.gif', '.webp'].includes(ext) ? TYPES[ext] : text ? 'text/plain; charset=utf-8' : 'application/octet-stream';
       res.writeHead(200, { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox', 'Cache-Control': 'no-store',
         'Content-Disposition': `${type === 'application/octet-stream' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(path.basename(s))}` });
-      return fs.createReadStream(s).pipe(res);
+      return stream(s, res);
     }
     // Control center: app git state, file diff, commit (and push) only by a click in the app (POST with Origin and Sec-Fetch-Site same-origin, not curl without them)
     // Settings › Mac › Restart server (2026-12-01): state for the button (phase, waiting turns, start time to see the new process) and the restart itself
@@ -514,7 +520,7 @@ const handler = async (req, res) => { // also for the mobile gateway (gateway.js
     // Brain: activity, orphaned notes and Chronicler questions to confirm (chronicler-night.js); answer only by a click in the app (onlyClick, not from mobile)
     if (route === '/api/brain' && !post) { try { return json(res, 200, { ...brainData(), questions: pendingQuestions(), chronicler: chroniclerState() }); } catch (e) { return json(res, 500, { error: e.message }); } }
     if (post && route === '/api/brain/answer') { try { return json(res, 200, replyToQuestion(await body(req))); } catch (e) { return json(res, e.code || 400, { error: e.message }); } }
-    // Chronicler (chronicler-night.js): nightly run over the notes, 23:30, on by default; toggle and Run now only by a click (onlyClick)
+    // Chronicler (chronicler-night.js): nightly run over the notes, 23:30, off by default; toggle and Run now only by a click (onlyClick)
     if (route === '/api/chronicler' && !post) return json(res, 200, chroniclerState());
     if (post && route.startsWith('/api/chronicler/')) {
       try {
@@ -558,8 +564,8 @@ const handler = async (req, res) => { // also for the mobile gateway (gateway.js
     if (url.pathname.startsWith('/preview/') && fs.existsSync(PREVIEW)) {
       const rest = url.pathname.slice('/preview'.length), s = path.join(PREVIEW, rest === '/' ? 'index.html' : rest);
       if (!s.startsWith(PREVIEW + path.sep) || !fs.existsSync(s) || !fs.statSync(s).isFile()) { res.writeHead(404); return res.end(t('server.http.notFound')); }
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(s)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-      return fs.createReadStream(s).pipe(res);
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(s)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ...PAGE });
+      return stream(s, res);
     }
 
     // static files from public/ (and KaTeX, highlight.js from node_modules under /vendor/…)
@@ -569,13 +575,14 @@ const handler = async (req, res) => { // also for the mobile gateway (gateway.js
       res.writeHead(404);
       return res.end(t('server.http.notFound'));
     }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' }); // always current modules after an app change (the browser only asks whether they changed)
-    fs.createReadStream(file).pipe(res);
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ...PAGE }); // always current modules after an app change (the browser only asks whether they changed)
+    stream(file, res);
   } catch (e) {
     json(res, 500, { error: e.message });
   }
 };
-const server = http.createServer(handler);
+// an error outside the handler's own try/catch ends only that request, not the server
+const server = http.createServer((req, res) => { handler(req, res).catch((e) => { console.error('http:', req.method, e); try { if (res.headersSent) res.destroy(); else json(res, 500, { error: e.message }); } catch {} }); });
 
 // localhost only, never to the network (mobile goes through the gateway.js gateway, which calls `handler` only after verification).
 server.listen(PORT, '127.0.0.1', () => {

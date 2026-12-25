@@ -24,7 +24,7 @@
 
 - **A city built from your folders.** Nothing to maintain by hand: the city finds your projects itself and knows from Claude Code sessions where you worked. Inactive projects move to an archive annex.
 - **A team of agents on every floor.** The lead proposes team members for the project (for example "Tests", "Documentation"); you hire them with one click. They are plain `.claude/agents/*.md` files that also work in Claude Code itself.
-- **Approval cards and guards.** You see every write or command before it happens. Guards (no permanent deletion, no push without you, an agent never changes its own rules) apply even in Auto mode.
+- **Approval cards and guards.** In Ask mode (the default for new conversations) an agent shows a card before it changes a file or runs a command, except what your own Claude Code settings already allow. The other modes ask less. Guards against common mistakes (a push to servers you ban, changes to the app's own data, permanent deletion in modes without cards) recognize files and commands, they are not a sandbox: [SECURITY.md](.github/SECURITY.md).
 - **Brain.** If you keep notes (an Obsidian vault or a folder of markdown files), they stand in the middle of the city and agents propose notes about decisions there.
 - **Workroom, router, dispatch.** All conversations on one screen, "What needs doing?" finds the right floor for a task, several tasks at once are split among the teams.
 - **Control center.** You change the app itself by talking to its own agent.
@@ -56,7 +56,7 @@ This release contains the **Core** edition. You pick what to turn on during setu
 - **Node.js 22+**
 - **Claude Code** signed in with your Claude subscription (Pro or Max): `claude auth login`. The app never uses an API key.
 - git (recommended; the Control center and updates need it)
-- Operating system: **macOS is tested in daily use.** Every change also passes automatic checks on Linux, Windows and macOS (install, server self-test, unit tests; the CI badge above). Linux and Windows (WSL 2 recommended) are set up by the AI setup guide; Mac-only features (Touch ID lock, system notifications, Mac sleep, the launchd service, dictation) are switched off there.
+- Operating system: **macOS is tested in daily use.** Every change also passes automatic checks on Linux, Windows and macOS (install, server self-test, unit tests; the CI badge above). Linux and Windows (WSL 2 recommended) are set up by the AI setup guide; Mac-only features (Touch ID lock, system notifications, Mac sleep, the launchd service, dictation) are switched off there. Without the lock, anyone who can sign in to that computer can open the app.
 
 ## Install: ask your AI
 
@@ -78,7 +78,7 @@ npm start                          # http://localhost:4747
 
 ## Updating
 
-New versions come out about once a week (see [CHANGELOG.md](CHANGELOG.md)).
+New versions come out irregularly (see [CHANGELOG.md](CHANGELOG.md)).
 
 ```bash
 npm run update -- --verify   # what is new (changes nothing)
@@ -89,7 +89,7 @@ Your setup (`world.json`, `data/`, the teams in your own folders) stays untouche
 
 ## Privacy
 
-Everything runs on your computer only (`127.0.0.1`). Your paths are in `world.json`, conversations and permissions in `data/`; both are in `.gitignore`. The app sends nothing anywhere beyond what Claude Code itself sends. Security model: [SECURITY.md](.github/SECURITY.md).
+Everything runs on your computer only (`127.0.0.1`). Your paths are in `world.json`, conversations and permissions in `data/`; both are in `.gitignore`. The app itself sends your data nowhere, Claude Code talks to Anthropic as usual. The page loads its 3D library from jsDelivr and its fonts from Google Fonts, so these two services see a request from your browser. Pictures and videos that an agent links in its answer load only after your click. Security model: [SECURITY.md](.github/SECURITY.md).
 
 ## Documentation
 

@@ -121,7 +121,7 @@ function chroniclerRow(K) {
   if (!K) return '';
   const p = K.last, when = p ? `${todayIso(p.when) === todayIso(Date.now()) ? t('app.brain.today') : new Date(p.when).toLocaleDateString(locale(), { day: 'numeric', month: 'numeric' })} ${time(p.when)}` : '';
   const status = K.running ? t('app.brain.chronicler.running') : !K.enabled ? t('app.brain.chronicler.disabled') : p ? `${t('app.brain.chronicler.lastUsed', { when })}${p.skipped ? t('app.brain.chronicler.skipped') : p.ok === false ? t('app.brain.chronicler.failed') : ''}${p.message ? ` · ${p.message}` : ''}` : t('app.brain.chronicler.first', { time: K.time || '23:30' });
-  return `<div class="mzChronicler"><span title="${esc(p?.message || '')}">${esc(t('app.brain.chronicler.title'))} · ${esc(status)}</span>${K.running ? '' : `<button class="btn no" type="button" data-mz="chronicler"${M0.chronicler ? ' disabled' : ''}>${esc(M0.chronicler ? t('app.brain.starting') : t('app.brain.startNow'))}</button>`}</div>`;
+  return `<div class="mzChronicler"><span title="${esc(p?.message || '')}">${esc(t('app.brain.chronicler.title'))} · ${esc(status)}</span>${K.running ? '' : `<button class="btn no" type="button" data-mz="chronicler"${M0.chronicler ? ' disabled' : ''}>${esc(M0.chronicler ? t('app.brain.starting') : t('app.brain.startNow'))}</button><button class="btn no" type="button" data-mz="chroniclerSwitch">${esc(K.enabled ? t('app.brain.chronicler.turnOff') : t('app.brain.chronicler.turnOn', { time: K.time || '23:30' }))}</button>`}</div>`;
 }
 function questionsHtml(D) {
   const Q = D.questions || [];
@@ -163,6 +163,16 @@ async function startChronicler() {
   finally { M0.chronicler = false; if (jeDetail()) renderConv(true); }
 }
 
+async function switchChronicler() { // the nightly run is off until the user turns it on
+  try {
+    const r = await fetch('/api/chronicler/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: !M0.d?.chronicler?.enabled }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.error) throw new Error(d.error || t('app.brain.serverReturned', { code: r.status }));
+    if (M0.d) M0.d.chronicler = d;
+  } catch (e) { toast(e.message === 'Failed to fetch' ? t('app.brain.serverNotRespondingIn') : e.message); }
+  if (jeDetail()) renderConv(true);
+}
+
 // ---------- clicks (delegated on #content) ----------
 export function initBrain() {
   if (M0.init) return; M0.init = true;
@@ -177,6 +187,7 @@ export function initBrain() {
     if (d.mz === 'otzp') return void answer(d.id, { skip: true });
     if (d.mz === 'otzt') { const text = (M0.custom.get(d.id) || '').trim(); if (!text) return void toast(t('app.brain.writeReply')); return void answer(d.id, { text }); }
     if (d.mz === 'chronicler') return void startChronicler();
+    if (d.mz === 'chroniclerSwitch') return void switchChronicler();
   });
   $('content').addEventListener('input', (e) => { const id = e.target?.dataset?.mzin; if (id) M0.custom.set(id, e.target.value); });
   $('content').addEventListener('keydown', (e) => { const id = e.target?.dataset?.mzin; if (id && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.target.closest('.mzQuestion')?.querySelector('[data-mz="otzt"]')?.click(); } });

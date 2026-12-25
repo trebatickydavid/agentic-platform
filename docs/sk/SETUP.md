@@ -100,6 +100,8 @@ Pri pracovných a klientskych projektoch odporuč `"folder"`, nech sa firemné v
 
 Predvolený model a effort agentov (`agents`). Odporúčanie: `claude-opus-5-5` a `medium`. Lacnejšie (`claude-sonnet-5-5`, effort `low`) šetrí limit predplatného. Každé poschodie a každá konverzácia si to môže zmeniť v appke.
 
+Režim oprávnení (`agents.mode`): odporuč `default` (Pýtať sa: karta pred zmenami a príkazmi, okrem toho, čo už povoľujú jeho nastavenia Claude Code). `auto` (agent sa pýta iba pri rizikových krokoch) ponúkni iba tomu, kto pozná Claude Code a chce menej otázok, a povedz, že poistky nie sú sandbox. Ďalšie hodnoty: `acceptEdits`, `plan`.
+
 Vysvetli jednou vetou, ako tím vzniká: na každom poschodí je vedúci; keď ho poprosí „navrhni mi tím“, vedúci prejde projekt a navrhne zamestnancov kartou, po kliknutí Prijať sa zapíšu do `.claude/agents/` v projekte.
 
 ## 7. Vzhľad mesta
@@ -117,7 +119,7 @@ Centrála je poschodie samotnej appky: jej agent vie upravovať Mesto (vzhľad, 
 
 ## 9. Poistky
 
-Poistky platia vždy, aj v režime Auto. Vysvetli ich krátko (pozri `docs/sk/FEATURES.md`, sekcia Poistky) a opýtaj sa iba na jednu vec: **existujú git servery, kam agenti nikdy nesmú pushovať?** (firemný GitLab, školský server). Zapíš hostiteľov do `guards.bannedPush`.
+Poistky platia v každom režime, aj v Auto. Zachytia bežné chyby a nie sú to sandbox. Vysvetli ich krátko (pozri `docs/sk/FEATURES.md`, sekcia Poistky) a opýtaj sa iba na jednu vec: **existujú git servery, kam agenti nikdy nesmú pushovať?** (firemný GitLab, školský server). Zapíš hostiteľov do `guards.bannedPush`.
 
 ## 10. Voliteľné doplnky
 
@@ -126,6 +128,7 @@ Ponúkaj po jednom, iba ak dávajú zmysel pre jeho systém.
 | Doplnok | Systém | Čo treba |
 |---|---|---|
 | **Služba na pozadí** (server sa spustí po prihlásení a reštartuje sa sám) | macOS | `bash launchd/install.sh` (vyplní šablónu, službu nespúšťa, vypíše príkazy na zapnutie) |
+| **Zámok Mesta** (Touch ID alebo heslo k Macu, predvolene zapnutý) | macOS | Command Line Tools (`mac.xcodeTools` v kontrole, `xcode-select --install`). Bez nich appka beží odomknutá a napíše to do logu. `"lock": false` vo `world.json` ho vypne, `true` ho nechá zapnutý v každom prípade |
 | **Diktovanie** (mikrofón v poli správy, prepis lokálne cez Whisper na čipe Apple) | macOS s čipom Apple | `uv` a `ffmpeg`; model sa pri prvom použití stiahne (asi 1,5 GB) |
 | **Kontrola appky** `npm run check` (iba ak bude Mesto upravovať) | všetky | `npx playwright install chromium` (asi 150 MB). Kontrola otvára appku v Chromiu, preto potrebuje **bežiaci server**: spusti ju až po kroku 11 (`npm start`), na inom porte `npm run check -- http://localhost:5050`. |
 | **Domov, Pošta, Mobil** | | v príprave, `modules` nechaj `false` |
@@ -138,7 +141,7 @@ Otestované a pripravené je macOS. Na Linuxe a Windowse server naštartuje a ve
 
 | Vec | Na Linuxe a Windowse |
 |---|---|
-| Zámok Mesta (Touch ID) | vypnutý. Appku chráni iba to, že server počúva na `127.0.0.1`. Na zdieľanom počítači to povedz výslovne. |
+| Zámok Mesta (Touch ID) | vypnutý. Appku otvorí a agentov ovláda každý, kto sa vie na tomto počítači prihlásiť. Povedz to výslovne a na zdieľanom počítači ju neodporúčaj. |
 | Notifikácie systému | iba v okne appky (pípnutie a upozornenie v prehliadači), notifikácie systému nie sú |
 | Spánok Macu | kategória Mac v Nastaveniach sa neukáže |
 | Tlačidlo Terminál pri konverzácii, výber priečinka cez Finder | nejde; priečinok v Správe poschodí zadá cestou |

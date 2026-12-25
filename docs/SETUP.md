@@ -100,6 +100,8 @@ For work and client projects recommend `"folder"`, so company things do not mix 
 
 The default model and effort of agents (`agents`). Recommendation: `claude-opus-5-5` and `medium`. Cheaper (`claude-sonnet-5-5`, effort `low`) saves the subscription limit. Every floor and every conversation can change it in the app.
 
+Permission mode (`agents.mode`): recommend `default` (Ask: a card before changes and commands, except what the user's own Claude Code settings already allow). Offer `auto` (the agent asks only at risky steps) only to a user who knows Claude Code and wants fewer questions, and say that the guards are not a sandbox. Other values: `acceptEdits`, `plan`.
+
 Explain in one sentence how a team is formed: every floor has a lead; when the user asks it to "propose a team", the lead goes through the project and proposes team members with a card; after Hire they are written to `.claude/agents/` in the project.
 
 ## 7. City look
@@ -117,7 +119,7 @@ The Control center is the floor of the app itself: its agent can change the city
 
 ## 9. Guards
 
-Guards always apply, also in Auto mode. Explain them briefly (see `docs/FEATURES.md`, section Guards) and ask only one thing: **are there git servers agents must never push to?** (a company GitLab, a school server). Write the hosts to `guards.bannedPush`.
+Guards apply in every mode, also in Auto. They catch common mistakes and are not a sandbox. Explain them briefly (see `docs/FEATURES.md`, section Guards) and ask only one thing: **are there git servers agents must never push to?** (a company GitLab, a school server). Write the hosts to `guards.bannedPush`.
 
 ## 10. Optional extras
 
@@ -126,6 +128,7 @@ Offer them one at a time, only if they make sense for the user's system.
 | Extra | System | What it needs |
 |---|---|---|
 | **Background service** (the server starts after login and restarts itself) | macOS | `bash launchd/install.sh` (fills in the template, does not start the service, prints the commands to turn it on) |
+| **City lock** (Touch ID or the Mac password, on by default) | macOS | the Command Line Tools (`mac.xcodeTools` in the check, `xcode-select --install`). Without them the app runs unlocked and says so in the log. `"lock": false` in `world.json` turns it off, `true` keeps it on in any case |
 | **Dictation** (microphone in the message field, transcribed locally with Whisper on the Apple chip) | macOS with Apple silicon | `uv` and `ffmpeg`; the model downloads on first use (about 1.5 GB) |
 | **App check** `npm run check` (only if the user will change the city's code) | all | `npx playwright install chromium` (about 150 MB). The check opens the app in Chromium, so it needs a **running server**: run it only after step 11 (`npm start`), on another port `npm run check -- http://localhost:5050`. |
 | **Home, Mail, Mobile** | | in preparation, leave `modules` at `false` |
@@ -138,7 +141,7 @@ macOS is tested and ready. On Linux and Windows the server starts and switches t
 
 | Thing | On Linux and Windows |
 |---|---|
-| City lock (Touch ID) | off. The app is protected only by the server listening on `127.0.0.1`. Say so explicitly on a shared computer. |
+| City lock (Touch ID) | off. Anyone who can sign in to this computer can open the app and control the agents. Say so explicitly and do not recommend it on a shared computer. |
 | System notifications | only in the app window (beep and browser notification), no system notifications |
 | Mac sleep | the Mac category in Settings is not shown |
 | Terminal button at a conversation, folder picker through Finder | not available; in floor management enter the folder as a path |

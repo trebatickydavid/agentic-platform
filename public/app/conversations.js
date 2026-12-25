@@ -600,7 +600,7 @@ function loadChoices() { if (choicesLoad) return; choicesLoad = true; try { for 
 function saveChoices() { try { sessionStorage.setItem(CHOICES_KEY, JSON.stringify([...CONV.choice])); } catch {} }
 function currentChoice(pid, v) {
   loadChoices();
-  const info = CONV_STORE.floors.get(pid) || {}, d = info.defaults || { model: 'claude-opus-5-5', effort: 'medium', mode: 'auto' };
+  const info = CONV_STORE.floors.get(pid) || {}, d = info.defaults || { model: 'claude-opus-5-5', effort: 'medium', mode: 'default' };
   const z = CONV.choice.get(keyChoices(pid, v)) || {};
   return { model: z.model || (v && !v.parent && v.model) || d.model, effort: z.effort || (v && !v.parent && v.effort) || d.effort, mode: z.mode || (v && !v.parent && v.mode) || d.mode || 'default',
     ultracode: typeof z.ultracode === 'boolean' ? z.ultracode : !!(v && !v.parent && v.ultracode) };

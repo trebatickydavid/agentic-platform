@@ -13,11 +13,11 @@
 
 1. **Click a floor** to open its office: the lead in the middle, team members around.
 2. Tell the lead what you need. The agent works directly in the project folder, like Claude Code.
-3. **Approvals:** when the agent wants to write or run something, it shows a card with the exact step. Allow / Reject. For fewer clicks, switch the mode next to the message field:
-   - **Ask**: you approve everything except reading,
-   - **Edits without asking**: file writes go through, commands ask,
+3. **Approvals:** in Ask mode the agent shows a card with the exact step before it writes or runs something. Allow / Reject. For fewer clicks, switch the mode next to the message field:
+   - **Ask** (the default): a card before every change and command, except read-only ones and what your Claude Code settings allow,
+   - **Edits without asking**: file changes and simple file commands (`mkdir`, `touch`) go through, other commands ask,
    - **Plan first**: the agent proposes a plan first and changes nothing,
-   - **Auto**: the agent works on its own, the guards still apply.
+   - **Auto**: the agent works on its own and asks only at risky steps, the guards still apply.
 4. **Model and effort** are also next to the message field. Higher effort = more thorough, but it uses more of your limit.
 5. **Enter** sends the message, **⌘↵** sends it right away, even while the agent is working.
 
@@ -31,7 +31,7 @@
 
 ## Memory and notes
 
-- When a decision is made, the agent proposes a note with a card: a **rule** for the project's `CLAUDE.md` (how to work in the project) or a **note** for the Brain or the project folder. Nothing is written without your click.
+- When a decision is made, the agent proposes a note with a card: a **rule** for the project's `CLAUDE.md` (how to work in the project) or a **note** for the Brain or the project folder. The proposed note is written only after your click. The nightly Chronicler, which tidies notes on its own, is off until you turn it on in the Brain (key **G**).
 
 ## When you do not know where a task belongs
 

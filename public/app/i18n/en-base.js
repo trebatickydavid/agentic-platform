@@ -80,6 +80,7 @@ export default {
   "app.visual.drawing": "Drawing visualization…",
   "app.visual.cannot": "The video link cannot be embedded (supported: YouTube, Vimeo, .mp4, .webm, .gif).",
   "app.visual.openHeading": "Open video in the browser",
+  "app.visual.load": "Load from {host}",
   "app.visual.open": "open",
   "app.visual.pause": "Pause / resume",
   "app.visual.again": "Restart",

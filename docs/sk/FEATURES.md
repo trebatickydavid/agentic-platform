@@ -23,7 +23,7 @@ Katalóg všetkého, čo Mesto vie. AI pri nastavení odtiaľto vysvetľuje, čo
 | **Kancelária poschodia** | Na každom poschodí vedúci a tím zamestnancov (`.claude/agents/*.md` v projekte). | hotové | |
 | **Chat s agentom** | Skutočný Claude Code agent v priečinku projektu (Claude Agent SDK, tvoje predplatné). Prílohy a obrázky, náhľad súborov z odpovede, interaktívne vizuály v správe. | hotové | |
 | **Schvaľovanie kartami** | Zápis, príkaz alebo iný krok agenta schváliš kliknutím (Povoliť / Zamietnuť). | hotové | |
-| **Režimy oprávnení** | Pýtať sa, Úpravy bez pýtania, Najprv plán, Auto. Prepínajú sa pri poli na písanie. | hotové | poistky platia vo všetkých |
+| **Režimy oprávnení** | Pýtať sa (predvolený), Úpravy bez pýtania, Najprv plán, Auto. Prepínajú sa pri poli na písanie. | hotové | poistky platia vo všetkých |
 | **Model a effort** | Predvolené v `agents`, každé poschodie a konverzácia si ich môže zmeniť. | hotové | |
 | **Nábor tímu** | Vedúci prejde projekt a navrhne zamestnancov kartou, po kliknutí Prijať sa zapíšu do `.claude/agents/`. | hotové | |
 | **Delegovanie** | Vedúci posiela úlohy zamestnancom, model a effort potvrdíš kartou. | hotové | |
@@ -45,10 +45,12 @@ Katalóg všetkého, čo Mesto vie. AI pri nastavení odtiaľto vysvetľuje, čo
 
 ## Poistky (platia vždy, aj v režime Auto)
 
-- Agent nezapisuje `CLAUDE.md` ani `.claude/agents/` sám, iba navrhuje kartou.
-- Agent nemaže natrvalo, presúva do koša.
-- Žiadny push na servery v `guards.bannedPush` a žiadny push ani commit cez API mimo tvojho kliknutia.
-- Agent nečíta ani nezapisuje `data/` servera (sessions, povolenia) a citlivé súbory (`.env`, kľúče).
+Poistky rozpoznávajú súbory a príkazy. Zachytia bežné chyby, nie sú to uzavreté prostredie (sandbox), podrobnosti sú v [SECURITY.md](../../.github/SECURITY.md) (po anglicky).
+
+- Agent nemôže upraviť `CLAUDE.md` ani `.claude/agents/` svojimi nástrojmi na súbory, navrhuje ich kartou.
+- V režimoch bez kariet sa bežné príkazy na mazanie natrvalo zastavia a agent presúva veci do koša. V režime Pýtať sa rozhodneš na karte.
+- Žiadny push na servery v `guards.bannedPush` (prázdne, kým ho nevyplníš) a žiadny push ani commit cez appku bez tvojho kliknutia.
+- Agent nemôže zapisovať do `data/` servera (sessions, povolenia) ani čítať jeho kľúče a tokeny. Ostatné súbory, aj `.env` v tvojich projektoch, môže čítať ako v Claude Code.
 - Server počúva iba na `127.0.0.1` (nie je dostupný zo siete) a beží na predplatnom, nikdy cez API kľúč.
 
 ## Pohodlie
@@ -61,7 +63,7 @@ Katalóg všetkého, čo Mesto vie. AI pri nastavení odtiaľto vysvetľuje, čo
 | **Spotreba** | Odhad spotreby pri správe a limity predplatného (5 h, týždeň); Úroveň šetrenia (vysoká, stredná, nízka). | všetky | hotové |
 | **Diktovanie** | Mikrofón v poli správy, prepis lokálne cez Whisper (mlx). | macOS s čipom Apple | hotové, voliteľné |
 | **Agentic Notch** | Natívna appka v lište a okolo notchu: schvaľovanie kariet agentov, keď Mesto nie je na obrazovke, odomknutie cez Touch ID. [NOTCH.md](NOTCH.md) | macOS s čipom Apple | hotové, voliteľné |
-| **Zámok** | Zamknúť Mesto, odomknutie cez Touch ID alebo heslo k Macu. | macOS | hotové, voliteľné |
+| **Zámok** | Zamknúť Mesto, odomknutie cez Touch ID alebo heslo k Macu. Potrebuje Command Line Tools, bez nich ostane vypnutý (`lock` vo `world.json`). | macOS | hotové, voliteľné |
 | **Služba na pozadí** | Server sa spustí po prihlásení a po páde znova. | macOS (launchd); Linux a Windows podľa sprievodcu | hotové, voliteľné |
 | **Nahlásiť chybu** (U) | Zapíše hlásenie s kontextom pre centrálu. | všetky | hotové |
 

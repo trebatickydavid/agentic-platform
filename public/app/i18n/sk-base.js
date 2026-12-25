@@ -80,6 +80,7 @@ export default {
   "app.visual.drawing": "Kreslím vizualizáciu…",
   "app.visual.cannot": "Odkaz na video sa nedá vložiť (podporované: YouTube, Vimeo, .mp4, .webm, .gif).",
   "app.visual.openHeading": "Otvoriť video v prehliadači",
+  "app.visual.load": "Načítať z {host}",
   "app.visual.open": "otvoriť",
   "app.visual.pause": "Pauza / pokračovať",
   "app.visual.again": "Spustiť od začiatku",

@@ -95,12 +95,14 @@ async function openOutside(path, where) {
 }
 
 // ---------- preview panel ----------
-export function openPreview(path, base) {
+// auto = opened by the agent (show_file), not by a click: an HTML file then starts as code, its scripts run only when the user switches to the page
+const asPage = () => !S.asCode && read('html') !== 'code';
+export function openPreview(path, base, { auto = false } = {}) {
   if (!el) return;
   const same = filePreview?.path === path;
   setState({ filePreview: { path, base } });
   document.body.classList.add('nsOpen');
-  if (!same) S = { info: null, error: '', path, flow: S.flow, when: 0 };
+  if (!same) S = { info: null, error: '', path, flow: S.flow, when: 0, asCode: auto };
   draw(same);
   load();
 }
@@ -132,7 +134,7 @@ const jeHtml = (d) => d && /^(html?|xhtml)$/i.test(String(d.extension || '').rep
 // HTML as a page (2026-11-17): an iframe with srcdoc and a sandbox without allow-same-origin = opaque origin, no access to the city, API or key.
 // Relative files next to the page (own css, images) are not loaded, CDN is.
 function bodyHtml(d) {
-  if (jeHtml(d) && read('html') !== 'code') return `<iframe class="nsWeb" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(d.content)}" title="${esc(d.name)}"></iframe>`;
+  if (jeHtml(d) && asPage()) return `<iframe class="nsWeb" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(d.content)}" title="${esc(d.name)}"></iframe>`;
   if (d.type === 'image') return `<div class="nsImage"><img src="${esc(withKey(`/api/file/raw?path=${encodeURIComponent(d.path)}&z=${d.changed || ''}`))}" alt="${esc(d.name)}" decoding="async"></div>`;
   if (d.type === 'md' || d.type === 'text') {
     let txt = String(d.content ?? '');
@@ -155,8 +157,8 @@ function draw(keepScrolling = false) {
   el.querySelector('.nsName').textContent = d?.name || name(filePreview.path);
   const rel = d?.rel || filePreview.path; el.querySelector('.nsRel').textContent = rel; el.querySelector('.nsRel').title = d?.path || filePreview.path;
   el.querySelector('[data-ns="obsidian"]').hidden = !d?.vault;
-  const web = el.querySelector('[data-ns="web"]'); web.hidden = !jeHtml(d); web.textContent = read('html') === 'code' ? t('app.file.page') : t('app.file.code');
-  body.classList.toggle('nsWebBody', !S.error && jeHtml(d) && read('html') !== 'code');
+  const web = el.querySelector('[data-ns="web"]'); web.hidden = !jeHtml(d); web.textContent = asPage() ? t('app.file.code') : t('app.file.page');
+  body.classList.toggle('nsWebBody', !S.error && jeHtml(d) && asPage());
   if (WINDOW) document.title = (d?.name || name(filePreview.path)) + ' · ' + t('app.file.titleApp');
   body.innerHTML = S.error ? `<div class="nsError">${ico('warning')} ${esc(S.error)}</div>` : d ? bodyHtml(d) : `<div class="nsNote">${esc(t('app.file.loading'))}</div>`;
   attachVisuals(body);
@@ -167,7 +169,7 @@ function use(type) {
   if (type === 'close') return WINDOW ? window.close() : closePreview();
   if (type === 'refresh') return load();
   if (type === 'wrap') { const on = el.classList.toggle('nsWrap'); el.querySelector('[data-ns="wrap"]').classList.toggle('on', on); return save('wrap', on ? '1' : '0'); }
-  if (type === 'web') { save('html', read('html') === 'code' ? '' : 'code'); return draw(); }
+  if (type === 'web') { save('html', asPage() ? 'code' : ''); S.asCode = false; return draw(); }
   if (type === 'whole') return wholeScreen(!document.body.classList.contains('nsWhole'));
   if (type === 'window') return openWindowFile(S.info?.path || n.path, n.base);
   openOutside(S.info?.path || n.path, type);
@@ -236,7 +238,7 @@ export function initFile(toast, base) { // base() = folder of the open conversat
   // the file was written by the agent (SSE { kind: 'file', path }): the content is refreshed, scrolling stays (the same file = the same mtime is not redrawn)
   CONV_STORE.listen.add((type, d) => {
     // the agent showed a file (tool show_file): it opens only in the window where that conversation is currently open
-    if (type === 'showFile') { if (!WINDOW && d?.path && convState.open != null && String(convState.open) === String(d.conv) && active?.kind === 'floor') openPreview(d.path, d.base); return; }
+    if (type === 'showFile') { if (!WINDOW && d?.path && convState.open != null && String(convState.open) === String(d.conv) && active?.kind === 'floor') openPreview(d.path, d.base, { auto: true }); return; }
     if (type !== 'file' || !filePreview) return;
     if ([filePreview.path, S.info?.path, S.info?.rel].includes(d?.path)) { clearTimeout(S.sseT); S.sseT = setTimeout(load, 150); }
   });

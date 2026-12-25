@@ -23,7 +23,7 @@ A catalog of everything the city can do. During setup the AI explains from here 
 | **Floor office** | On every floor a lead and a team of members (`.claude/agents/*.md` in the project). | done | |
 | **Chat with an agent** | A real Claude Code agent in the project folder (Claude Agent SDK, your subscription). Attachments and images, file previews from the answer, interactive visuals in the message. | done | |
 | **Approval cards** | You approve a write, a command or another agent step with a click (Allow / Reject). | done | |
-| **Permission modes** | Ask, Edits without asking, Plan first, Auto. Switched next to the message field. | done | guards apply in all of them |
+| **Permission modes** | Ask (the default), Edits without asking, Plan first, Auto. Switched next to the message field. | done | guards apply in all of them |
 | **Model and effort** | Defaults in `agents`, every floor and conversation can change them. | done | |
 | **Hiring a team** | The lead goes through the project and proposes team members with a card; after Hire they are written to `.claude/agents/`. | done | |
 | **Delegation** | The lead sends tasks to team members, you confirm model and effort with a card. | done | |
@@ -45,10 +45,12 @@ A catalog of everything the city can do. During setup the AI explains from here 
 
 ## Guards (always on, also in Auto mode)
 
-- An agent does not write `CLAUDE.md` or `.claude/agents/` itself, it only proposes them with a card.
-- An agent does not delete permanently, it moves things to the trash.
-- No push to the hosts in `guards.bannedPush`, and no push or commit through the API without your click.
-- An agent neither reads nor writes the server's `data/` (sessions, permissions) or sensitive files (`.env`, keys).
+The guards recognize files and commands. They catch common mistakes, they are not a sandbox (see [SECURITY.md](../.github/SECURITY.md)).
+
+- An agent cannot edit `CLAUDE.md` or `.claude/agents/` with its file tools, it proposes them with a card.
+- In modes without cards the usual commands for permanent deletion are stopped and the agent moves things to the trash. In Ask mode you decide on a card.
+- No push to the hosts in `guards.bannedPush` (empty until you fill it in), and no push or commit through the app without your click.
+- An agent cannot write the server's `data/` (sessions, permissions) or read its keys and tokens. Other files, also `.env` in your projects, it can read like in Claude Code.
 - The server listens only on `127.0.0.1` (not reachable from the network) and runs on the subscription, never with an API key.
 
 ## Comfort
@@ -61,7 +63,7 @@ A catalog of everything the city can do. During setup the AI explains from here 
 | **Usage** | Estimated cost of a message and subscription limits (5 h, week); Saving level (High, Medium, Low). | all | done |
 | **Dictation** | Microphone in the message field, transcribed locally with Whisper (mlx). | macOS with Apple silicon | done, optional |
 | **Agentic Notch** | Native app in the menu bar and around the notch: approve agent cards while the city is not on screen, unlocked with Touch ID. [docs/NOTCH.md](NOTCH.md) | macOS with Apple silicon | done, optional |
-| **Lock** | Lock the city, unlock with Touch ID or the Mac password. | macOS | done, optional |
+| **Lock** | Lock the city, unlock with Touch ID or the Mac password. Needs the Command Line Tools, without them it stays off (`lock` in `world.json`). | macOS | done, optional |
 | **Background service** | The server starts after login and again after a crash. | macOS (launchd); Linux and Windows by the setup guide | done, optional |
 | **Report a bug** (U) | Writes a report with context for the Control center. | all | done |
 

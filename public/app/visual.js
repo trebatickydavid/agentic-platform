@@ -6,7 +6,7 @@ import { esc } from './utils.js';
 import { ico } from './icons.js';
 import { t as T } from './i18n.js';
 
-const V = { init: false, io: null, park: null, sled: new Set(), status: new Map(), windows: new Map() }; // state: key → { h, pause, large }; windows: key → iframe
+const V = { init: false, io: null, park: null, sled: new Set(), status: new Map(), windows: new Map() }; // state: key → { h, pause, large, load }; windows: key → iframe
 const MAX_H = 640, MIN_H = 60;
 
 function hash(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
@@ -81,6 +81,10 @@ function createWindow(el, k) {
   const code = el.querySelector('.mdVisualCode')?.textContent || '', s = st(k);
   if (el.dataset.kind === 'video') {
     const v = parseVideo(code); if (!v) return null;
+    if (!s.load) { // a foreign address is contacted only after a click: an agent could otherwise send text away in the address of a picture
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn mdVisualLoad'; b.dataset.viza = 'load'; b.title = v.src;
+      b.textContent = T('app.visual.load', { host: new URL(v.src).hostname.replace(/^www\./, '') }); return b;
+    }
     if (v.kind === 'iframe') {
       const f = document.createElement('iframe');
       f.src = v.src; f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'; f.allowFullscreen = true;
@@ -134,7 +138,8 @@ async function click(e) {
   const el = b.closest('.mdVisual'), k = el?.dataset.visual; if (!k) return;
   e.preventDefault(); e.stopPropagation();
   const f = el.querySelector('.mdVisualO > iframe'), s = st(k), a = b.dataset.viza;
-  if (a === 'pause') { s.pause = !s.pause; b.innerHTML = s.pause ? ico('play') : ico('pause'); if (f) send(f, s.pause); }
+  if (a === 'load') { s.load = true; const o = createWindow(el, k); el.querySelector('.mdVisualO').replaceChildren(o); V.windows.set(k, o); }
+  else if (a === 'pause') { s.pause = !s.pause; b.innerHTML = s.pause ? ico('play') : ico('pause'); if (f) send(f, s.pause); }
   else if (a === 'again') { if (f) { s.pause = false; el.querySelector('[data-viza="pause"]').innerHTML = ico('pause'); f.srcdoc = srcdoc(el.querySelector('.mdVisualCode').textContent); } }
   else if (a === 'large') toggleLarge(el);
   else if (a === 'code') { const p = el.querySelector('.mdVisualCode'); p.hidden = !p.hidden; b.textContent = p.hidden ? T('app.visual.code') : T('app.visual.hide'); }

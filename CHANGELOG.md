@@ -2,6 +2,16 @@
 
 Every release has its own version (a `vX.Y.Z` tag in the repository). Update with `npm run update`, which downloads only the changes and shows you what is new. Y goes up with new features, Z with fixes.
 
+## 0.4.2 (2026-12-25)
+
+- **macOS: a new installation can be unlocked.** The Touch ID helper was missing from the package, so a fresh copy stayed locked. Without the Command Line Tools the lock now stays off and the log says how to turn it on (`lock` in `world.json`). If you added `lock/unlock.swift` yourself, move it away before you update.
+- **Ask is the default permission mode for new conversations:** a card before changes and commands, except what your own Claude Code settings already allow. Existing conversations keep their mode. If you prefer the previous behavior, put `"agents": { "mode": "auto" }` into `world.json`.
+- The nightly Chronicler, which tidies notes on its own, is off, also after an update. The Brain has a new button that turns it on.
+- Pictures and videos from the internet in an agent's answer load only after a click, and an HTML file that an agent opens for you starts as code.
+- `npm run update` downloads only from the official repository, works on native Windows, finishes an interrupted update and restores `world.json` when it rolls back. Updating to 0.4.2 itself still runs the previous script. On native Windows run this once by hand: `git remote set-url origin https://github.com/trebatickydavid/agentic-platform.git`, `git pull`, `npm install`.
+- The server no longer stops after a request with an invalid address or when a window disconnects at the wrong moment, and a foreign web page cannot embed the app.
+- The documentation says exactly what you approve, what agents can read and what the guards do not cover.
+
 ## 0.4.1 (2026-12-16)
 
 - Links point to the new GitHub address of the project (README, clone command, license); the old address still redirects.
