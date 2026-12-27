@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-'))), script = path.join(dir, 'whisper.mjs'), pids = path.join(dir, 'pids');
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dictation-'))), script = path.join(dir, 'whisper.mjs'), pids = path.join(dir, 'pids');
 process.env.AGENTIC_LANG = 'en';
 process.env.PATH = dir; // agents.js looks for `claude` when it is imported: here it finds nothing, so nothing of it runs
 const { setTranscription, transcription, prepareTranscription, stopTranscription } = await import('../server/extras.js');
@@ -62,9 +62,11 @@ try {
   await next('a crash');
 
   // it does not read any more (a write ends with EPIPE): an error for the caller, not for the whole server
-  use('deaf');
-  await assert.rejects(say('x'), /exited/);
-  await gone(started().at(-1), 'the deaf process was ended'); await next('a closed stdin');
+  if (process.platform !== 'win32') { // on Windows a write into such a pipe does not fail, the time limit ends it (below)
+    use('deaf');
+    await assert.rejects(say('x'), /exited/);
+    await gone(started().at(-1), 'the deaf process was ended'); await next('a closed stdin');
+  }
 
   // one recording over the limit = a stuck process
   use('hang', { jobMs: 400 });

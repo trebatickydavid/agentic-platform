@@ -1,8 +1,8 @@
 // floor-moves.js – which floor a conversation belongs to after the world has changed (2026-12-26). The id of a floor is made of its title
 // ("projects/Shop"), so a new title, another building or a second floor of the same name gives it another id and everything stored under the old one
 // (conversations, "Always" rules, cards, waits) would be cut off. Pure functions, no state; agents.js applies the result. Test: tests/floor-moves.test.mjs.
+import { inDir } from './platform.js';
 const nfc = (x) => String(x || '').normalize('NFC');
-const under = (p, dir) => p === dir || p.startsWith(dir + '/');
 const floorsOf = (w) => (w?.buildings || []).flatMap((b) => [...b.floors, ...b.archive]);
 
 // world before and after a rebuild → Map(old id → new floor) for floors that stand on the same folder under another id
@@ -24,7 +24,7 @@ export function adoptions(conversations, world, exists, folder = () => true) {
   for (const k of conversations) {
     if (k.parent || !orphan(k)) continue;
     const cwd = nfc(k.worktree?.from || k.cwd); if (!cwd || !folder(cwd)) continue;
-    const fit = places.filter((x) => under(cwd, x.dir)).sort((a, b) => b.dir.length - a.dir.length), best = fit[0]; if (!best || best.p.hidden) continue;
+    const fit = places.filter((x) => inDir(cwd, x.dir)).sort((a, b) => b.dir.length - a.dir.length), best = fit[0]; if (!best || best.p.hidden) continue;
     if (fit.some((x) => x.dir.length === best.dir.length && x.p.id !== best.p.id)) continue; // two floors on one folder
     found.set(k.id, best.p);
   }

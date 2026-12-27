@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SETUP = ['setup', 'product/template/setup'].map((d) => path.join(ROOT, d)).find((d) => fs.existsSync(path.join(d, 'update.mjs'))); // the package, or its template in the private repository
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'update-test-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'update-test-')));
 const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const write = (d, files) => { for (const [f, t] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), t); } };
 const release = (d, v, files = {}) => { write(d, { 'package.json': JSON.stringify({ name: 'x', version: v, type: 'module' }), 'CHANGELOG.md': `# Changelog\n\n## ${v} (2026-01-01)\n\n- News of ${v}.\n`, 'server.js': 'process.exit(0);', '.gitignore': 'data/\nworld.json\n', ...files }); git(d, 'add', '-A'); git(d, 'commit', '-qm', v); git(d, 'tag', 'v' + v); };

@@ -8,14 +8,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createWorktree, mergeWorktree, removeWorktree, worktreeState, releaseIfSafe, orphanWorktrees } from '../server/worktrees.js';
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktrees-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'worktrees-')));
 const repo = path.join(tmp, 'proj'), copies = path.join(tmp, 'copies');
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' };
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, env }).toString().trim();
 const w = (root, f, t) => { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), t); };
 const branches = () => g(repo, 'branch', '--list', 'agentic/*');
 try {
-  fs.mkdirSync(repo); g(repo, 'init', '-q', '-b', 'main'); g(repo, 'config', 'core.autocrlf', 'false'); // Git for Windows would turn \n into \r\n
+  fs.mkdirSync(repo); g(repo, 'init', '-q', '-b', 'main'); g(repo, 'config', 'core.autocrlf', 'false'); g(repo, 'config', 'user.name', 't'); g(repo, 'config', 'user.email', 't@x'); // Git for Windows would turn \n into \r\n
   w(repo, 'floor/a.txt', 'one\ntwo\n'); w(repo, 'floor/b.txt', 'b\n'); g(repo, 'add', '-A'); g(repo, 'commit', '-q', '-m', 'start');
   const floor = path.join(repo, 'floor');
 

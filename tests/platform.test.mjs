@@ -10,6 +10,7 @@ if (process.env.AGENTIC_PLATFORM !== 'linux') { // the test reruns itself in a s
   process.exit(0);
 }
 const k = await import(new URL('../server/platform.js', import.meta.url));
+assert.ok(k.inDir('/a/b', '/a') && k.inDir('/a', '/a') && !k.inDir('/ab', '/a')); assert.ok(k.inDir('C:\\a\\b', 'C:\\a', true) && k.inDir('C:/a/b', 'C:/a', true) && !k.inDir('C:\\ab', 'C:\\a', true) && !k.inDir('/a\\b', '/a', false));
 assert.equal(k.IS_MAC, false); assert.equal(k.PLATFORM, 'linux');
 
 const lock = await import(new URL('../server/lock.js', import.meta.url));

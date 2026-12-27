@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setHome, encodeProject, memoryDir, listMemory, deleteMemory, readMemory, instructionChain, previewAllowed, parseMemory, floorMemory } from '../server/memory.js';
 
-const H = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'memory-test-')));
+const H = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'memory-test-')));
 setHome(H);
 try {
   // encoding as in ~/.claude/projects: everything other than [A-Za-z0-9] → '-'
@@ -63,7 +63,7 @@ try {
   fs.writeFileSync(path.join(proj, 'CLAUDE.md'), 'project\n@./docs/stav.md');
   fs.mkdirSync(path.join(proj, 'docs')); fs.writeFileSync(path.join(proj, 'docs', 'stav.md'), 'state');
   fs.writeFileSync(path.join(proj, 'CLAUDE.local.md'), 'local');
-  const ch = instructionChain(proj).filter((x) => x.path.startsWith(H)).map((x) => [x.kind, path.relative(H, x.path), x.depth]);
+  const ch = instructionChain(proj).filter((x) => x.path.startsWith(H)).map((x) => [x.kind, path.relative(H, x.path).split(path.sep).join('/'), x.depth]);
   assert.deepEqual(ch, [
     ['user', '.claude/CLAUDE.md', 0], ['import', 'notes/extra.md', 1],
     ['project', 'Dev/CLAUDE.md', 0],

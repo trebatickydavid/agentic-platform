@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'floors-'))), DATA = path.join(T, 'data'), W = path.join(T, 'world.json');
+const T = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'floors-'))), DATA = path.join(T, 'data'), W = path.join(T, 'world.json');
 Object.assign(process.env, { HOME: T, USERPROFILE: T, AGENTIC_LANG: 'en', AGENTIC_WORKTREES_DIR: path.join(T, 'copies') });
 register('./fake-sdk-hooks.mjs', import.meta.url);
 const F = await import('./fake-sdk.mjs'), M = await import('../server/floor-moves.js'), B = await import('../server/build-world.js'), A = await import('../server/agents.js'), C = await import('../server/pending-cards.js'), U = await import('../server/wakeups.js'), G = await import('../server/control-center.js');

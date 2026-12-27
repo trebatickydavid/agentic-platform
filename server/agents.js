@@ -40,7 +40,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { IS_MAC } from './platform.js';
+import { inDir, IS_MAC } from './platform.js';
 
 const HOME = os.homedir();
 // Windows paths use \, the guards compare with / (identity on macOS and Linux)
@@ -858,7 +858,7 @@ export function subfolders(P) {
   return list;
 }
 // relative path of the conversation's subfolder against the floor ('' = floor root)
-const relCwd = (k, P) => { const c = nfc(k.cwd || P.path), r = nfc(P.path); return c.startsWith(r + '/') ? c.slice(r.length + 1) : ''; };
+const relCwd = (k, P) => { const c = nfc(k.cwd || P.path), r = nfc(P.path); return c !== r && inDir(c, r) ? c.slice(r.length + 1) : ''; };
 export const allSummaries = () => [...CONV.values()].filter((k) => !k.hidden).map(summary);
 
 // ---------- conversation management: rename, hide, trash (2026-11-09) ----------
@@ -2073,7 +2073,7 @@ async function sessionsFloor(P) {
   const c = sessionsCache.get(P.id);
   if (c && now() - c.when < 30000) return c.list;
   const mine = (P.paths?.length ? P.paths : [P.path]).map(nfc), other = allPaths().map(nfc).filter((x) => !mine.includes(x));
-  const under = (cwd, x) => cwd === x || cwd.startsWith(x + '/');
+  const under = inDir;
   const belongs = (cwd) => { const m = mine.filter((x) => under(cwd, x)).sort((a, b) => b.length - a.length)[0]; return !!m && !other.some((x) => x.length > m.length && under(cwd, x)); };
   const cwds = new Set(P.virtual ? [] : loadSessions().map((s) => s.cwd && nfc(s.cwd)).filter((x) => x && belongs(x)));
   const custom = P.virtual ? new Set([...CONV.values()].filter((k) => k.floor === P.id && k.sid).map((k) => k.sid)) : null; // virtual floor: only sessions of its own conversations

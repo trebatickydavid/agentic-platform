@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { setFiles, suggestFiles, suggestScore, clearSuggestCache } from '../server/files.js';
 
-const R = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'suggest-test-')));
+const R = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'suggest-test-')));
 try {
   const put = (rel, text = 'x') => { const p = path.join(R, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
   const walkDir = path.join(R, 'plain'), gitDir = path.join(R, 'repo');

@@ -34,7 +34,7 @@ export async function createWorktree(dir, { id, root = worktreesRoot() } = {}) {
   fs.mkdirSync(root, { recursive: true });
   await run(repo.top, ['worktree', 'add', '-q', '-b', branch, wt, base]);
   const real = fs.realpathSync(wt);
-  return { path: real, cwd: repo.under ? path.join(real, repo.under).replace(/\/$/, '') : real, branch, base, baseBranch, repo: repo.top, under: repo.under };
+  return { path: real, cwd: repo.under ? path.join(real, repo.under.replace(/\/$/, '')) : real, branch, base, baseBranch, repo: repo.top, under: repo.under };
 }
 
 // state of the copy for the header: how many commits ahead of the main branch, uncommitted files, whether the copy still exists

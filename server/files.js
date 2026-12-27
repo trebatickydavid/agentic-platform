@@ -243,7 +243,7 @@ function listWalk(dir) {
       if (out.length >= SUGGEST_MAX) return;
       if (e.name.startsWith('.') || SUGGEST_SKIP.has(e.name) || e.isSymbolicLink()) continue;
       const full = path.join(d, e.name);
-      if (e.isDirectory()) walk(full, depth + 1); else if (e.isFile()) out.push(path.relative(dir, full));
+      if (e.isDirectory()) walk(full, depth + 1); else if (e.isFile()) out.push(path.relative(dir, full).split(path.sep).join('/'));
     }
   };
   walk(dir, 0); return out;

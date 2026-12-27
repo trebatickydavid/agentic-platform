@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'turns-'))), DATA = path.join(T, 'data'), FLOOR = path.join(T, 'floor');
+const T = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'turns-'))), DATA = path.join(T, 'data'), FLOOR = path.join(T, 'floor');
 Object.assign(process.env, { HOME: T, USERPROFILE: T, AGENTIC_LANG: 'en', AGENTIC_WORKTREES_DIR: path.join(T, 'copies') }); // before the imports: nothing of the user is read
 fs.mkdirSync(path.join(DATA, 'messages'), { recursive: true }); fs.mkdirSync(FLOOR);
 register('./fake-sdk-hooks.mjs', import.meta.url);

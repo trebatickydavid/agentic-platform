@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'copies-'))), DATA = path.join(T, 'data'), COPIES = path.join(T, 'copies'), mono = path.join(T, 'mono'), brain = path.join(T, 'brain');
+const T = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'copies-'))), DATA = path.join(T, 'data'), COPIES = path.join(T, 'copies'), mono = path.join(T, 'mono'), brain = path.join(T, 'brain');
 Object.assign(process.env, { HOME: T, USERPROFILE: T, AGENTIC_LANG: 'en', AGENTIC_WORKTREES_DIR: COPIES, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x' });
 fs.mkdirSync(DATA); const git = (cwd, ...a) => execFileSync('git', a, { cwd }).toString().trim();
 for (const [repo, dirs] of [[mono, ['shop', 'blog']], [brain, ['one', 'two']]]) { for (const d of dirs) { fs.mkdirSync(path.join(repo, d), { recursive: true }); fs.writeFileSync(path.join(repo, d, 'a.txt'), 'a\n'); } git(repo, 'init', '-q', '-b', 'main'); git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', 'start'); }

@@ -15,6 +15,7 @@ import path from 'node:path';
 import { CLAUDE_BIN, latestModel, cleanEnv } from './agents.js';
 import { t } from './i18n.js';
 import { readJson, saveJson, writeFile } from './store.js';
+import { inDir } from './platform.js';
 
 export const MAX_CALLS = 40, MAX_EXTRACT = 6000, DAYS_LOG = 30;
 const TIMEOUT = 25000;
@@ -45,7 +46,7 @@ export function inTarget(f, c) {
   const a = nfc(f);
   if (c.file && nfc(c.file) === a) return true;
   const dir = c.folder || (c.file && /^readme\.md$/i.test(path.basename(c.file)) ? path.dirname(c.file) : null);
-  return !!dir && a.startsWith(nfc(dir).replace(/\/+$/, '') + '/');
+  return !!dir && inDir(a, nfc(dir).replace(/[\\/]+$/, ''));
 }
 
 // turn = { user: [user texts], assistant, writes: [abs], read: [abs], commits: [{ hash, message }], memory: bool }, c = noteTarget(P)
@@ -69,7 +70,7 @@ export function candidates(turn, c) {
 
 // turn excerpt for Haiku, at most `max` characters
 export function extractTurn(turn, { floor = '', title = '', target = '', headings = [], cand = [], base = '' } = {}, max = MAX_EXTRACT) {
-  const rel = (f) => (base && nfc(f).startsWith(nfc(base) + '/') ? nfc(f).slice(nfc(base).length + 1) : tilde(f));
+  const rel = (f) => (base && nfc(f) !== nfc(base) && inDir(nfc(f), nfc(base)) ? nfc(f).slice(nfc(base).length + 1) : tilde(f));
   const parts = [
     t('prompt.scribe.floor', { floor, title: title ? t('prompt.scribe.conversation', { title: tail(title, 80) }) : '' }),
     t('prompt.scribe.target', { target }),

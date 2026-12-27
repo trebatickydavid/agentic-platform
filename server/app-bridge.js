@@ -23,6 +23,7 @@ import { execFile } from 'node:child_process';
 import { t } from './i18n.js';
 import { settings as usageSettings, toPercent } from './usage.js';
 import { readJson, saveJson } from './store.js';
+import { inDir } from './platform.js';
 
 const HOME = os.homedir();
 const PROJECTS = path.join(HOME, '.claude', 'projects');
@@ -64,7 +65,7 @@ export function floorFor(cwd) {
   const targets = [];
   for (const p of D.floors() || []) for (const x of p.paths?.length ? p.paths : [p.path]) if (x) targets.push({ c: nfc(x), p });
   targets.sort((a, b) => b.c.length - a.c.length);
-  const hit = targets.find(({ c: x }) => c === x || c.startsWith(x + '/'));
+  const hit = targets.find(({ c: x }) => inDir(c, x));
   return hit ? { id: hit.p.id, n: hit.p.n } : null;
 }
 

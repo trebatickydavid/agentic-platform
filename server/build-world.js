@@ -18,6 +18,7 @@ import { language, setLanguage, t } from './i18n.js';
 import { legacyWorld } from './migrate.js';
 import { sandboxPath, isSandbox } from './sandbox.js';
 import { writeFile } from './store.js';
+import { inDir } from './platform.js';
 
 const HOME = os.homedir();
 const DAY = 24 * 3600 * 1000;
@@ -330,7 +331,7 @@ export function buildWorld({ fileSettings, now = Date.now(), all = false } = {})
   const brain = { sessions: 0, lastSeen: 0 };
   for (const s of loadSessions()) {
     let target;
-    if (s.cwd) target = targets.find(({ c }) => s.cwd === c || s.cwd.startsWith(c + '/'));
+    if (s.cwd) target = targets.find(({ c }) => inDir(s.cwd, c));
     else target = codes.find(({ codes: kk }) => kk.some((x) => s.folder === x || s.folder.startsWith(x + '-')));
     if (!target) continue;
     const st = target.k ? stat.get(target.k) : brain;

@@ -21,9 +21,9 @@ import { startRun, stopRun, runState, listRuns, setRunCommand, stripAnsi, stopAl
 }
 if (process.platform === 'win32') { console.log('run-command: ok (only the choice of the shell, the rest needs /bin/sh)'); process.exit(0); }
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'run-command-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'run-command-')));
 const inside = path.join(tmp, 'proj'); fs.mkdirSync(inside);
-const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'run-outside-')));
+const outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'run-outside-')));
 const events = [];
 setRunCommand({ emit: (e) => events.push(e), allowed: (d) => d === inside || d.startsWith(inside + path.sep), shell: '/bin/sh', env: () => ({ PATH: process.env.PATH }) });
 const done = (id, ms = 10000) => new Promise((res, rej) => {

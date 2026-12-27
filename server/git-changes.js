@@ -81,8 +81,11 @@ export async function repoOf(dir) {
   let real = dir; try { real = fs.realpathSync(dir); } catch {}
   let topReal = top; try { topReal = fs.realpathSync(top); } catch {}
   const rel = path.relative(topReal, real);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  return { top: topReal, under: rel ? rel.split(path.sep).join('/') + '/' : '' };
+  if (rel.startsWith('..') || path.isAbsolute(rel)) { // git writes the same folder in another way (Windows: a short name like RUNNER~1, another case): ask git for the prefix
+    if (process.platform !== 'win32') return null;
+    return { top: path.resolve(topReal), under: (await git(dir, ['rev-parse', '--show-prefix']).catch(() => '')).trim() };
+  }
+  return { top: path.resolve(topReal), under: rel ? rel.split(path.sep).join('/') + '/' : '' };
 }
 
 export async function headOf(dir) {

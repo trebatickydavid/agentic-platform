@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-')));
 process.env.AGENTIC_SANDBOX_ROOT = path.join(tmp, 'Agentic Platform');
 process.env.AGENTIC_LANG = 'en';
 const sb = await import('../server/sandbox.js');

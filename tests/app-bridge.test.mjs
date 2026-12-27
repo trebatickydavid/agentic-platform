@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setAppBridge, hook, list, item, resolve, open, preview, guardOf, linkFor, floorFor, readTail, tick, waitingCount, handoffExtract, prepareHandoff, startHandoff, handoffLink, plainTitle, _state } from '../server/app-bridge.js';
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'app-bridge-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'app-bridge-')));
 const projects = path.join(tmp, 'projects'), records = path.join(tmp, 'records', 'acc', 'org');
 fs.mkdirSync(path.join(projects, '-srv-x-a-b'), { recursive: true }); fs.mkdirSync(records, { recursive: true });
 const SID = '11111111-2222-4333-8444-555555555555', SID2 = '66666666-7777-4888-8999-aaaaaaaaaaaa', LOCAL = 'local_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', LOCAL2 = 'local_bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee';

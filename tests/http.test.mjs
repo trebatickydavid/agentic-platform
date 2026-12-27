@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'http-test-'))), home = path.join(dir, 'home');
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'http-test-'))), home = path.join(dir, 'home');
 assert.match(fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8'), /initLock\(ROOT, \{[^}]*mode: loadSetting\([^)]*\)\)?\.lock/, 'server.js passes `lock` from world.json to the lock');
 for (const f of ['server.js', 'package.json', 'server', 'public/index.html', 'public/app/main.js']) fs.cpSync(path.join(ROOT, f), path.join(dir, f), { recursive: true });
 fs.symlinkSync(fs.realpathSync(path.join(ROOT, 'node_modules')), path.join(dir, 'node_modules'), 'junction');

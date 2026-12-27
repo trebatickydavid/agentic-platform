@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-runs-'))), data = path.join(home, 'data');
+const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-runs-'))), data = path.join(home, 'data');
 process.env.HOME = process.env.USERPROFILE = home; // the module reads ~/.claude/projects
 const { setWorkflowRuns, historyRuns, floorRuns, runDetail, closeRun } = await import('../server/workflow-runs.js');
 const { units, toPercent } = await import('../server/usage.js');

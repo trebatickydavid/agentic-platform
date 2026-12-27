@@ -10,7 +10,7 @@ import { appTurnsWindow, userText } from '../server/app-turns.js';
 import { setAppBridge } from '../server/app-bridge.js';
 import { collectMaterials, materialText } from '../server/chronicler-night.js';
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chronicler-app-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'chronicler-app-')));
 const projects = path.join(tmp, 'projects');
 const DAY = '2026-03-02', T = (hm) => new Date(`${DAY}T${hm}:00`).getTime();
 const from = new Date(`${DAY}T00:00:00`).getTime(), po = from + 864e5;
