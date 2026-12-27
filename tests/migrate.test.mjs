@@ -169,5 +169,5 @@ const root4 = sample();
 fs.mkdirSync(path.join(root4, 'data-backup-2026-11-27'));
 assert.equal(migrate({ root: root4, now: NOW }).backup, 'data-backup-2026-11-27-2');
 
-for (const d of [root, root2, root3, root4]) fs.rmSync(d, { recursive: true, force: true });
+for (const d of [root, root2, root3, root4]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 console.log('migrate: OK');

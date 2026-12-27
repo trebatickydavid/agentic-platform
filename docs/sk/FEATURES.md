@@ -33,6 +33,13 @@ Katalóg všetkého, čo Mesto vie. AI pri nastavení odtiaľto vysvetľuje, čo
 | **Dispečing** | Napíšeš voľný text s viacerými úlohami, Mesto ho rozdelí, ku každej navrhne poschodie a agenta a spustíš ich naraz alebo neskôr. | hotové | |
 | **Pracovňa** | Všetky konverzácie mesta na jednej obrazovke bez 3D (kláves W). | hotové | |
 | **Hľadanie** | ⌘K: poschodia, konverzácie, agenti. | hotové | |
+| **Učenie** | Lekcie priamo v appke: rýchla alebo podrobná prehliadka a lekcia naživo so skutočným agentom v cvičnom priečinku (Nastavenia › Učenie). | hotové | lekcia naživo minie trochu tokenov |
+| **Zmeny** | Necommitnuté zmeny projektu alebo iba zmeny konverzácie, súbor po súbore aj s rozdielom. | hotové | projekt v gite |
+| **Vrátenie** | Vráti súbory aj konverzáciu do stavu pred tvojou správou. | hotové | nie súbory zmenené príkazom |
+| **Spustenie príkazu** | ▶ Spustiť pri príkaze v odpovedi: beží v priečinku projektu so živým výstupom, iba tvojím klikom. | hotové | Windows: treba Git Bash |
+| **Vlastná kópia pre súbežnú prácu** | Druhá konverzácia v tom istom repozitári dostane vlastný git worktree, potom Zlúčiť alebo Zahodiť. | hotové | Nastavenia › Chat |
+| **Pokyny a pamäť** | Ktoré súbory `CLAUDE.md` agenti poschodia načítajú a čo si Claude Code o projekte zapamätal; spomienku vieš zmazať alebo z nej spraviť pravidlo. | hotové | |
+| **Prehliadač** | Agenti môžu cez rozšírenie Claude in Chrome používať tvoj Chrome aj s tvojimi prihláseniami. | hotové | vypnuté; zapneš cez `"chrome": true` v `agents` |
 | **Pokračovanie v termináli** | Skopíruje príkaz `claude --resume` pre otvorenú konverzáciu. | hotové | |
 
 ## Riadiaca centrála

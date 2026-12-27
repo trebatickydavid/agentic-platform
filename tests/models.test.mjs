@@ -57,5 +57,5 @@ assert.equal(calls, 3);
 r = await initModels({ data: T, cliVersion: '2.1.999', discover: async () => { throw new Error('offline'); }, now: NOW });
 assert.equal(r.error, 'offline'); assert.equal(latestModel('fable'), 'claude-fable-5-2', 'the cached list stays');
 
-fs.rmSync(T, { recursive: true, force: true });
+fs.rmSync(T, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 console.log('models: OK');

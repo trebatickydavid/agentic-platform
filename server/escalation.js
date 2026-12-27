@@ -4,9 +4,9 @@
 // every send, so the series ends right after the conversation stops waiting. During an event in the quiet calendar (QUIET_CALENDAR, e.g. school) only ONE quiet push is sent
 // (no repeating) and nothing at all once the wait is an hour past the limit. At most one series per wait (conversation + start of waiting).
 // Settings are in data/escalation.json: { enabled (default off), limitMin }. Do Not Disturb and silent mode are left to iOS.
-import fs from 'node:fs';
 import path from 'node:path';
 import { t } from './i18n.js';
+import { readJson, saveJson } from './store.js';
 
 const TICK = 60e3, REPEAT_MS = 50e3, MAX_SEND = 10, LATE_MS = 60 * 60e3;
 export let QUIET_CALENDAR = ''; // name of a calendar whose events mean "only one quiet push" (e.g. lectures); empty = none, setEscalation({ quietCalendar }) changes it
@@ -16,7 +16,7 @@ let FILE = null, S = { ...DEFAULTS }, timer = null;
 let waiting = () => [], calendar = async () => ({ ok: false, events: [] }), baseUrl = () => '', push = async () => ({ sent: 0, failed: 0 }), clock = Date.now, log = (m) => console.warn('upozornenie:', m);
 const sent = new Map(); // `${conv}|${from}` → { n, last, quiet }
 
-const save = () => { if (FILE) { try { fs.writeFileSync(FILE, JSON.stringify(S, null, 1)); } catch (e) { log(e.message); } } };
+const save = () => { if (FILE) saveJson(FILE, S); };
 
 // o: { data, waiting, calendar, baseUrl, push } in production; clock, log, interval (false = no timer) for tests
 export function setEscalation(o = {}) {
@@ -29,7 +29,7 @@ export function setEscalation(o = {}) {
   if (o.log) log = o.log;
   if (typeof o.quietCalendar === 'string') QUIET_CALENDAR = o.quietCalendar;
   S = { ...DEFAULTS }; sent.clear();
-  if (FILE) { try { const d = JSON.parse(fs.readFileSync(FILE, 'utf8')); S = { ...S, enabled: d.enabled === true, limitMin: d.limitMin >= 1 ? d.limitMin : S.limitMin }; } catch {} }
+  if (FILE) { const d = readJson(FILE, {}); S = { ...S, enabled: d.enabled === true, limitMin: d.limitMin >= 1 ? d.limitMin : S.limitMin }; }
   clearInterval(timer);
   if (o.interval !== false) { timer = setInterval(() => { check().catch((e) => log(e.message)); }, o.interval || TICK); timer.unref?.(); }
 }

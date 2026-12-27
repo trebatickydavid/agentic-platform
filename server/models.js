@@ -3,8 +3,8 @@
 // (query().supportedModels() over a silent input: no message to the model, no tokens, ~0.2 s). The SDK returns aliases (opus, sonnet,
 // haiku, fable) with resolvedModel = the current id of each family; older explicit ids are not offered. FALLBACK is used until then
 // and when the SDK fails. A stored or configured id that is no longer in the list (claude-fable-5-1) moves to the newest of its family (normalizeModel).
-import fs from 'node:fs';
 import path from 'node:path';
+import { readJson, writeJson } from './store.js';
 
 export const FAMILIES = ['opus', 'sonnet', 'haiku', 'fable']; // order in the menu
 export const FALLBACK = [
@@ -64,15 +64,14 @@ export function normalizeModel(id) {
 // start: cached list right away, the SDK in the background when the CLI version changed or the record is a day old
 export async function initModels({ data, cliVersion = '', discover, now = Date.now() } = {}) {
   FILE = data ? path.join(data, 'models.json') : null;
-  let z = null;
-  try { z = FILE ? JSON.parse(fs.readFileSync(FILE, 'utf8')) : null; } catch {}
+  const z = FILE ? readJson(FILE, null) : null;
   if (z?.models) setModels(z.models, 'cache');
   if (z?.models && z.cliVersion === cliVersion && now - (z.when || 0) < DAY) return { source: 'cache', models: MODELS };
   if (!discover) return { source: SOURCE, models: MODELS };
   try {
     const list = fromSdk(await discover());
     if (!setModels(list, 'sdk')) throw new Error('SDK returned no models');
-    if (FILE) { const tmp = FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify({ cliVersion, when: now, models: MODELS }, null, 1)); fs.renameSync(tmp, FILE); }
+    if (FILE) writeJson(FILE, { cliVersion, when: now, models: MODELS });
     return { source: 'sdk', models: MODELS };
   } catch (e) {
     console.warn('models:', e.message);

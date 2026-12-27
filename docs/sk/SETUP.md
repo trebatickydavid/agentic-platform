@@ -129,7 +129,7 @@ Ponúkaj po jednom, iba ak dávajú zmysel pre jeho systém.
 |---|---|---|
 | **Služba na pozadí** (server sa spustí po prihlásení a reštartuje sa sám) | macOS | `bash launchd/install.sh` (vyplní šablónu, službu nespúšťa, vypíše príkazy na zapnutie) |
 | **Zámok Mesta** (Touch ID alebo heslo k Macu, predvolene zapnutý) | macOS | Command Line Tools (`mac.xcodeTools` v kontrole, `xcode-select --install`). Bez nich appka beží odomknutá a napíše to do logu. `"lock": false` vo `world.json` ho vypne, `true` ho nechá zapnutý v každom prípade |
-| **Diktovanie** (mikrofón v poli správy, prepis lokálne cez Whisper na čipe Apple) | macOS s čipom Apple | `uv` a `ffmpeg`; model sa pri prvom použití stiahne (asi 1,5 GB) |
+| **Diktovanie** (mikrofón v poli správy, prepis lokálne cez Whisper na čipe Apple) | macOS s čipom Apple | `uv` a `ffmpeg`; model sa pri prvom použití stiahne (asi 3 GB) |
 | **Kontrola appky** `npm run check` (iba ak bude Mesto upravovať) | všetky | `npx playwright install chromium` (asi 150 MB). Kontrola otvára appku v Chromiu, preto potrebuje **bežiaci server**: spusti ju až po kroku 11 (`npm start`), na inom porte `npm run check -- http://localhost:5050`. |
 | **Domov, Pošta, Mobil** | | v príprave, `modules` nechaj `false` |
 
@@ -198,7 +198,7 @@ Register-ScheduledTask -TaskName "AgenticPlatform" -Action $a -Trigger $t -Descr
 
 ## 12. Prvé kroky (krátka prehliadka)
 
-Preveď ho týmto, každé jednou vetou, a odkáž na `docs/sk/USAGE.md`:
+Najprv mu otvor appku v prehliadači (`http://127.0.0.1:4747`), aby prehliadku robil v nej, nie iba čítal v termináli. Začni tabuľkou „Ako to funguje za minútu“ z `docs/sk/USAGE.md`, hlavne vetou: poschodie = priečinok projektu, vedúci = Claude Code spustený v tom priečinku, úloha patrí na poschodie projektu, ktorého sa týka. Potom ho preveď časťou „Prvých 10 minút“ na jeho vlastnom projekte: on kliká a píše, ty iba radíš. Nakoniec zhrň, každé jednou vetou:
 
 1. V meste vidí svoje budovy. Ťahaním otáča, kolieskom približuje, klik na poschodie otvorí kanceláriu.
 2. V kancelárii napíše vedúcemu krátku úlohu. Agent pri zápise alebo príkaze požiada o schválenie kartou (Povoliť / Zamietnuť). Režim oprávnení, model a effort sú pri poli na písanie.
@@ -212,7 +212,8 @@ Na záver mu povedz, že nastavenie kedykoľvek zmení vetou „zmeň nastavenie
 
 | Problém | Príčina a riešenie |
 |---|---|
-| `EADDRINUSE` pri `npm start` | Port 4747 už používa iný server (aj služba). `PORT=5050 npm start`, alebo zastav ten druhý. |
+| `Port 4747 is taken` pri `npm start` | Port už používa iný server (aj služba). Nič sa nespustilo. `PORT=5050 npm start`, alebo zastav ten druhý. |
+| Appka hlási, že `world.json` sa nedá prečítať | V súbore je preklep. Kým ho neopravíš, platí posledné správne nastavenie; ak žiadne nie je známe, agenti nemôžu pushovať nikam. |
 | Agent hlási 401 alebo „not logged in“ | `claude auth login` v termináli, potom `claude auth status`. |
 | Mesto je prázdne | Chýba `world.json` alebo sú zlé cesty v `root`. `node server/build-world.js` vypíše budovy a varovania. Budova bez poschodí sa nepostaví. |
 | Projekt chýba vo veži | Je v archíve, je skrytý, alebo má budova viac ako `maxFloors` poschodí. Pri poschodí vo `floors` nastav `"archive": false`. |

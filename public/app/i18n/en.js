@@ -5,4 +5,5 @@ import city from './en-city.js';
 import workroom from './en-workroom.js';
 import settings from './en-settings.js';
 import base from './en-base.js';
-export default { ...conv, ...panel, ...city, ...workroom, ...settings, ...base };
+import learn from './en-learn.js';
+export default { ...conv, ...panel, ...city, ...workroom, ...settings, ...base, ...learn };

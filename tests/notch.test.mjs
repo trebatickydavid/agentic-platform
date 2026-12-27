@@ -234,6 +234,6 @@ const re = await eq(request('POST', '/notch/api/pair/confirm', { body: { code: t
 skew = 0; assert.ok(re.json.token !== token, 'a new token');
 
 for (const c of [mob, nch]) c.destroy();
-server.close(); fs.rmSync(tmp, { recursive: true, force: true });
+server.close(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 console.log('notch.test: ok');
 process.exit(0);

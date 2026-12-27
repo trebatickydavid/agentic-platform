@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ruleKey, guardBash, guardReading, guardWrite } from '../server/agents.js';
+import { ruleKey, guardBash, guardReading, guardWrite, isSecretPath } from '../server/agents.js';
 
 const CITY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = os.homedir();
@@ -148,6 +148,14 @@ assert.equal(K('git config alias.x !sh'), null);
 assert.equal(K('npx playwright test'), 'Bash:npx playwright');
 assert.equal(K('npx -y evil'), null);
 assert.equal(K('npx'), null);
+
+// ---------- a damaged secret file that store.js moved aside stays secret ----------
+for (const f of ['devices.json', 'lock.json']) {
+  const x = path.join(CITY, 'data', f + '.damaged-2026-01-01-120000');
+  assert.ok(isSecretPath(x), x); banned('Read', { file_path: x }); banned('Read', { file_path: `data/${f}.tmp` }); banned('Grep', { pattern: 'x', glob: '*.damaged-*' });
+  assert.ok(guardBash(`cat ${x}`, '/srv/x'), `cat ${f}.damaged`); assert.ok(guardBash(`head data/${f}.damaged-2026-01-01-120000`, CITY), `head ${f}.damaged`);
+}
+assert.ok(!isSecretPath(path.join(CITY, 'data', 'usage.json.damaged-2026-01-01-120000')), 'other files may be read');
 
 if (failures.length) { console.error(`guards: ${failures.length} failed\n` + failures.map((f) => '  ' + f).join('\n')); process.exit(1); }
 console.log('guards: OK');

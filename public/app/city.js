@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { hover, DISTRICT, dark } from './state.js';
 import { esc, rnd, pick } from './utils.js';
+import { SOURCE } from './source.js';
 import { BUILDINGS, BRAIN_COUNT, BRAIN_GROUPS, BRAIN_STUDY, BRAIN_PROJECTS } from './demo-data.js';
 import { skyColors, smooth, RAD, dayState } from './daylight.js';
 import { WORLD } from './world.js';
@@ -114,6 +115,7 @@ export function buildCity() {
   const home = M.home ? M.home.buildHome(scene, click) : { time() {}, update() {} }; // 3D Home district only with the module enabled
 
   // ---------- BRAIN: the Second Brain pavilion in the middle of the square ----------
+  const beforeBrain = scene.children.length;
   const MZ = { x: 0, z: -0.5 }, turquoise = new THREE.Color(0x2bd4a0);
   const podium = new THREE.Mesh(new THREE.CylinderGeometry(4.3, 4.6, 0.5, 64), mat(0xf7f6f1)); podium.position.set(MZ.x, 0.25, MZ.z); podium.receiveShadow = podium.castShadow = true; scene.add(podium);
   const step = new THREE.Mesh(new THREE.CylinderGeometry(4.9, 5.1, 0.16, 64), mat(0xe9e7e0)); step.position.set(MZ.x, 0.08, MZ.z); step.receiveShadow = true; scene.add(step);
@@ -168,6 +170,7 @@ export function buildCity() {
   const hitBrain = new THREE.Mesh(new THREE.SphereGeometry(4.2, 16, 10), new THREE.MeshBasicMaterial({ visible: false })); hitBrain.position.set(MZ.x, 1.6, MZ.z); hitBrain.userData.id = 'Second Brain'; scene.add(hitBrain); click.push(hitBrain);
   const [mozEl, mozObj] = css2d('', 'box brainTag'); mozObj.position.set(MZ.x, 5.4, MZ.z); scene.add(mozObj);
   mozEl.onclick = () => enterFloor('Second Brain');
+  if (!SOURCE.brain) { for (const o of scene.children.slice(beforeBrain)) scene.remove(o); click.splice(click.indexOf(hitBrain), 1); } // no Brain in world.json: the pavilion, its fibers and label leave the scene
   let brainGlow = 0.3, mozTip = '';
   // ---------- UNIVERSAL (2026-11-15): low kiosk of the Secretary to the right of the Brain pavilion, between the park and the shops (on the left it is hidden by the Town hall tower), floor `brain/universal` (chat outside projects) ----------
   // Height only 1.5, so it hides nothing behind it. Static, merges into 5 draws (walls, strip, roof, window, sign).
@@ -311,7 +314,7 @@ export function buildCity() {
     const sk = /^(Škola|Štúdium|Study)$/.test(x.building) ? BRAIN_STUDY : BRAIN_PROJECTS;
     const cand = nodes.filter((u) => u.group === sk); if (cand.length) pick(cand).pulse = 1;
   }
-  const listener = (type, d) => { if (type === 'brain') wire(d.n, d.direction); };
+  const listener = (type, d) => { if (type === 'brain' && SOURCE.brain) wire(d.n, d.direction); };
   WORLD.listen.add(listener);
 
   const asp = innerWidth / innerHeight; let camera;

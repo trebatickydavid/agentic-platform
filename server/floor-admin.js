@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { t } from './i18n.js';
 import { loadSetting, expandPath, shortenPathHome, listFloors } from './build-world.js';
+import { writeFile } from './store.js';
 
 const error = (code, message) => Object.assign(new Error(message), { code });
 
@@ -21,9 +22,7 @@ function loadRaw(file) {
 function write(file, o) {
   for (const [k, v] of Object.entries(o.floors)) if (!v || !Object.keys(v).length) delete o.floors[k];
   if (!Object.keys(o.floors).length) delete o.floors;
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(o, null, 2) + '\n');
-  fs.renameSync(tmp, file);
+  writeFile(file, JSON.stringify(o, null, 2) + '\n');
 }
 // key in world.json matching the path (keys may use ~ or a different unicode form)
 const findFloorKey = (o, ...paths) => {

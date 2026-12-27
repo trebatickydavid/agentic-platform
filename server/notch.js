@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { t } from './i18n.js';
+import { readJson, writeJson } from './store.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const SESSION_MS = 30 * 60e3;
@@ -54,15 +55,13 @@ const init = () => { if (!status) setNotch(); };
 
 function load() {
   status = { devices: [] };
-  try { const d = JSON.parse(fs.readFileSync(K.file, 'utf8')); if (Array.isArray(d.devices)) status.devices = d.devices.filter((x) => x?.id && x.tokenHash && x.key?.x && x.key?.y); }
-  catch (e) { if (e.code !== 'ENOENT') console.warn('notch.json:', e.message); }
+  const d = readJson(K.file, {}, { backup: false }); // keys are not in the backups
+  if (Array.isArray(d.devices)) status.devices = d.devices.filter((x) => x?.id && x.tokenHash && x.key?.x && x.key?.y);
 }
 function save() {
   clearTimeout(timer); timer = null;
   fs.mkdirSync(path.dirname(K.file), { recursive: true });
-  const tmp = K.file + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(status, null, 1), { mode: 0o600 });
-  fs.renameSync(tmp, K.file);
+  writeJson(K.file, status, { mode: 0o600 });
 }
 const saveLater = () => { if (!timer) timer = setTimeout(() => { try { save(); } catch (e) { console.warn('notch.json:', e.message); } }, 60e3).unref(); };
 

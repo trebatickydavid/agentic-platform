@@ -42,6 +42,8 @@ try {
   // only our own page: foreign Host (DNS rebinding) and foreign Origin
   assert.equal((await get('/', { Host: 'evil.example' })).status, 403);
   assert.equal((await get('/api/stop', { Origin: 'https://evil.example', 'Content-Length': 0 }, 'POST')).status, 403);
+  // only by a click: without an Origin (curl of an agent or another local process) nothing is done
+  for (const r of ['conv/rewind', 'conv/worktree-merge', 'conv/worktree-discard', 'worktrees', 'memory/delete', 'memory/promote', 'run/start', 'sandbox']) assert.equal((await get('/api/' + r, { 'Content-Length': 0 }, 'POST')).status, 403, r);
   // no framing by a foreign page
   const page = await get('/');
   assert.match(page.head, /x-frame-options: SAMEORIGIN/i); assert.match(page.head, /frame-ancestors 'self'/i); assert.match(page.head, /nosniff/i);
@@ -52,6 +54,15 @@ try {
   await new Promise((ok) => c.once('data', ok)); c.destroy();
   await new Promise((r) => setTimeout(r, 200));
   assert.equal((await get('/api/state')).status, 200);
+  // a letter with a diacritic split between two pieces of the body arrives whole (also an emoji, 4 bytes)
+  const text = 'Žltý kôň č 🙂 koniec', data = Buffer.from(JSON.stringify({ floor: 'control-center/dispatch', message: text }));
+  const answer = await new Promise((ok, ko) => {
+    const s = net.connect(port, '127.0.0.1', async () => {
+      s.write(`POST /api/dispatch/prepare HTTP/1.1\r\nHost: localhost:${port}\r\nOrigin: http://localhost:${port}\r\nSec-Fetch-Site: same-origin\r\nContent-Type: application/json\r\nContent-Length: ${data.length}\r\nConnection: close\r\n\r\n`);
+      let from = 0; for (const cut of [data.indexOf(Buffer.from('č')) + 1, data.indexOf(Buffer.from('🙂')) + 2, data.length]) { s.write(data.subarray(from, cut)); from = cut; await new Promise((r) => setTimeout(r, 40)); }
+    }); let d = []; s.on('data', (x) => d.push(x)); s.on('error', ko); s.on('close', () => ok(Buffer.concat(d).toString('utf8')));
+  });
+  assert.ok(answer.includes(text), 'the text is damaged: ' + answer.slice(-300));
   assert.equal(ended, null, 'the server ended: ' + log);
   assert.equal(JSON.parse((await get('/api/lock/state')).body.replace(/^[0-9a-f]+\r\n|\r\n0\r\n\r\n$/gi, '')).disabled, true, 'no lock outside macOS');
   console.log('http: ok');

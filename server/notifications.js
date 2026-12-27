@@ -3,9 +3,9 @@
 // Mode: enabled (with sound) | silent (notifications without sound) | disabled (nothing). Plus quiet until a time (quietUntil, ms):
 // until then nothing is shown, afterwards the mode applies again. Stored in data/notifications.json.
 // The phone pairing code (devices.js) bypasses this setting, it must always arrive.
-import fs from 'node:fs';
 import path from 'node:path';
 import { t } from './i18n.js';
+import { readJson, saveJson } from './store.js';
 
 const MODES = ['enabled', 'silent', 'disabled'];
 const MOBILE_DONE = ['always', 'outsideMac', 'no']; // push to the phone when a turn finishes (2026-11-22): always | only when no app is active on the Mac | never
@@ -14,7 +14,7 @@ let S = { mode: 'enabled', quietUntil: 0, mobileDone: 'outsideMac' }; // default
 
 export function setNotifications({ data }) {
   FILE = path.join(data, 'notifications.json');
-  try { const d = JSON.parse(fs.readFileSync(FILE, 'utf8')); if (MODES.includes(d.mode)) S.mode = d.mode; S.quietUntil = Number(d.quietUntil) || 0; if (MOBILE_DONE.includes(d.mobileDone)) S.mobileDone = d.mobileDone; } catch {}
+  const d = readJson(FILE, {}); if (MODES.includes(d.mode)) S.mode = d.mode; S.quietUntil = Number(d.quietUntil) || 0; if (MOBILE_DONE.includes(d.mobileDone)) S.mobileDone = d.mobileDone;
 }
 
 const muted = () => S.quietUntil > Date.now();
@@ -38,6 +38,6 @@ export function changeNotifications(d = {}) {
     if (!Number.isFinite(m) || m < 0 || m > 24 * 60) throw Object.assign(new Error('Ticho najviac na 24 h'), { code: 400 });
     S.quietUntil = m ? Date.now() + m * 60e3 : 0;
   }
-  if (FILE) { try { fs.writeFileSync(FILE, JSON.stringify(S, null, 2)); } catch (e) { console.warn('notifikácie:', e.message); } }
+  if (FILE) saveJson(FILE, S);
   return notificationState();
 }

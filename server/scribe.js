@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CLAUDE_BIN, latestModel, cleanEnv } from './agents.js';
 import { t } from './i18n.js';
+import { readJson, saveJson, writeFile } from './store.js';
 
 export const MAX_CALLS = 40, MAX_EXTRACT = 6000, DAYS_LOG = 30;
 const TIMEOUT = 25000;
@@ -102,11 +103,11 @@ export function parseReply(output) {
 let DATA = null, S = { enabled: true, day: null, calls: 0, cards: {} };
 const fileStatus = () => DATA && path.join(DATA, 'scribe.json');
 const fileLog = () => DATA && path.join(DATA, 'scribe.jsonl');
-const save = () => { if (DATA) try { fs.writeFileSync(fileStatus(), JSON.stringify(S, null, 1)); } catch (e) { console.warn('zapisovac (stav):', e.message); } };
+const save = () => { if (DATA) saveJson(fileStatus(), S); };
 
 export function setScribe({ data } = {}) {
   DATA = data || null; if (!DATA) return;
-  try { S = { ...S, ...JSON.parse(fs.readFileSync(fileStatus(), 'utf8')) }; } catch {}
+  S = { ...S, ...readJson(fileStatus(), {}) };
   S.cards ||= {};
   for (const [id, x] of Object.entries(S.cards)) if (Date.now() - (x.when || 0) > 14 * 864e5) delete S.cards[id]; // old unresolved card
   save(); trimLog();
@@ -126,7 +127,7 @@ export function recordsFrom(from = 0, f = fileLog()) {
 }
 function trimLog() {
   const f = fileLog(); if (!f || !fs.existsSync(f)) return;
-  try { const hr = Date.now() - DAYS_LOG * 864e5, v = recordsFrom(0, f), z = v.filter((x) => x.when >= hr); if (z.length !== v.length) fs.writeFileSync(f, z.map((x) => JSON.stringify(x)).join('\n') + (z.length ? '\n' : '')); } catch {}
+  try { const hr = Date.now() - DAYS_LOG * 864e5, v = recordsFrom(0, f), z = v.filter((x) => x.when >= hr); if (z.length !== v.length) writeFile(f, z.map((x) => JSON.stringify(x)).join('\n') + (z.length ? '\n' : '')); } catch {}
 }
 
 // the Scribe's unresolved cards (restored after a server restart in decideCard)
@@ -137,6 +138,8 @@ export function resolveCard(id, yes, text = '') {
   record({ conv: x.conv, floor: x.floor, result: yes === null ? 'cancelled' : yes ? 'accepted' : 'rejected', text: tail(text || x.text, 600), file: tilde(x.targetAbs) }); // null = the card no longer exists (conversation deleted)
 }
 export function unresolvedCards() { return Object.entries(S.cards || {}).map(([id, x]) => ({ id, ...x })); }
+// a floor got another id (agents.js moveFloors)
+export function moveFloors(map) { let n = 0; for (const x of Object.values(S.cards || {})) if (map.has(x.floor)) { x.floor = map.get(x.floor); n++; } if (n) save(); return n; }
 
 // ---------------------------------------------------------------- Haiku
 

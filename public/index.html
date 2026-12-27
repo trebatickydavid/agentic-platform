@@ -6,6 +6,7 @@
 <title>Agentic Platform</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400..700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="app/style.css">
@@ -98,6 +99,7 @@
     <div id="prUsage"></div>
     <div id="prAgents"></div>
     <div id="prToday"></div>
+    <div id="prMemory"></div>
   </aside>
 </div>
 <!-- settings controls: handled by the original modules by id, settings.js moves them into the Settings window (#nsWindow) -->
@@ -113,7 +115,7 @@
 </div>
 <div id="tip" class="box"></div>
 <div id="toast" class="box"></div>
-<div id="hint" class="mono"><span class="nvM" data-i18n="app.index.nvM">Click a floor = enter · double-click a house = inside · G = Brain · P = panel · W = Workroom · ⌘K = search · U = report a bug · Esc = back · ? = hide</span><span class="nvP" data-i18n="app.index.nvP">Esc = back · P = panel · ⌘K = search · U = report a bug · Enter = send · ⌘↵ = send now · ? = hide</span></div>
+<div id="hint" class="mono"><span class="nvM" data-i18n="app.index.nvM">Click a floor = enter · double-click a house = inside · G = Brain · P = panel · W = Workroom · ⌘K = search · U = report a bug · Esc = back · ? = hide</span><span class="nvP" data-i18n="app.index.nvP">Esc = back · P = panel · ⌘K = search · U = report a bug · Enter = send · ⌘↵ = send now · ? = hide</span><button id="tourBtn" class="hintTour" data-i18n="app.index.tourBtn">Learn</button></div>
 <div id="transition"></div>
 <div id="showRam"><span></span></div>
 <div id="showCard" class="box"></div>

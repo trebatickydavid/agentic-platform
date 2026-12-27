@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { selectedAgent } from './state.js';
 import { esc } from './utils.js';
+import { SOURCE } from './source.js';
 import { t as _t } from './i18n.js';
 import { BUILDINGS } from './demo-data.js';
 import { WORLD } from './world.js';
@@ -39,8 +40,10 @@ export function buildFloorLayers(n) {
   position.forEach(([x, z]) => S.path(g, [0, 0], [x, z], 0.4, '#ebe8e0'));
   team.forEach((_, i) => S.mesh(g, S.boxG(2.1, 0.03, 2.1), S.mat(mix(colorAg(i + 1), 0.86)), position[i][0], 0.02, position[i][1], { edge: null, shadow: false }));
   const mz = V3(SD / 2 + 1.6, 1.3, -SD / 2 + 1.4);
-  S.mesh(g, S.cylG(0.85, 0.3), S.mat(mix(BRAIN_C, 0.5)), mz.x, 0.7, mz.z); S.mesh(g, S.cylG(0.75, 0.3), S.mat(BRAIN_C), mz.x, 1.15, mz.z);
-  { const [el, o] = css2d(`<div class="ln"></div><div class="tx"><div class="n"><i style="background:${BRAIN_C}"></i>${_t('app.floor.brain')}</div><div class="sub">${_t('app.floor.writesNotes')}</div></div>`, 'vrLabel small'); el.style.setProperty('--dy', '16px'); o.position.set(mz.x, 1.3, mz.z); g.add(o); }
+  if (SOURCE.brain) {
+    S.mesh(g, S.cylG(0.85, 0.3), S.mat(mix(BRAIN_C, 0.5)), mz.x, 0.7, mz.z); S.mesh(g, S.cylG(0.75, 0.3), S.mat(BRAIN_C), mz.x, 1.15, mz.z);
+    const [el, o] = css2d(`<div class="ln"></div><div class="tx"><div class="n"><i style="background:${BRAIN_C}"></i>${_t('app.floor.brain')}</div><div class="sub">${_t('app.floor.writesNotes')}</div></div>`, 'vrLabel small'); el.style.setProperty('--dy', '16px'); o.position.set(mz.x, 1.3, mz.z); g.add(o);
+  }
   surroundings();
 
   // ---------- agent cards (CSS2D): icon, name, state; on hover Chat and Task ----------
@@ -92,7 +95,7 @@ export function buildFloorLayers(n) {
       cards[i + 1].o.position.set(x, top + 0.05, z);
       if (st.s === 'w') flows.push(S.flow(dyn, V3(x, top, z), V3(0, topIn, 0), c, 1.6));
     });
-    if (V.s === 'w') flows.push(S.flow(dyn, V3(0, topIn, 0), mz.clone(), BRAIN_C, 2));
+    if (V.s === 'w' && SOURCE.brain) flows.push(S.flow(dyn, V3(0, topIn, 0), mz.clone(), BRAIN_C, 2));
     hlKey = '';
     placeWfCards();
   }

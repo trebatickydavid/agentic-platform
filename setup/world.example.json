@@ -19,7 +19,7 @@
 
   "controlCenter": true,
 
-  "_agents": "mode: \"default\" (Ask: a card before changes and commands, except what your Claude Code settings allow) | \"acceptEdits\" | \"plan\" | \"auto\". lock (macOS): \"auto\" = Touch ID when the Command Line Tools are installed | true | false.",
+  "_agents": "mode: \"default\" (Ask: a card before changes and commands, except what your Claude Code settings allow) | \"acceptEdits\" | \"plan\" | \"auto\". chrome: true = agents may use your Chrome with your logins (needs the Claude in Chrome extension), default false. lock (macOS): \"auto\" = Touch ID when the Command Line Tools are installed | true | false.",
   "agents": { "model": "claude-opus-5-5", "effort": "medium", "mode": "default" },
   "lock": "auto",
 

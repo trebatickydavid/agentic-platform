@@ -74,7 +74,7 @@ async function staticParts({ write }) {
   const r = await node(['server.js', '--selftest'], 30000);
   write('server.js --selftest', r.status === 0, r.status === 0 ? '' : `code ${r.status}: ${((r.stderr || r.stdout || '').trim().split('\n').pop() || '').slice(0, 140)}`);
   // unit tests of the modules' server parts (no Claude, no network, temp dirs); a missing file = package without that module, the test is skipped
-  const TESTS = [['Task office', 'task-office'], ['Sandbox (Learn)', 'sandbox'], ['Today', 'today'], ['Mail', 'mail'], ['Mail v2 (pass)', 'mail-pass'], ['Library', 'library'], ['Garden', 'garden'], ['Playground', 'playground'], ['Home prompts from brain skills', 'home-skills'], ['Context guard (hook)', 'context-guard'], ['Session status (waiting-sessions mod)', 'session-status'], ['Postman', 'postman'], ['Mac sleep', 'sleep'], ['Escalation (phone push)', 'escalation'], ['Scheduler (gate)', 'scheduler'], ['Mobile gateway', 'gateway'], ['Agentic Notch (pairing, session, presence)', 'notch'], ['City lock (without Touch ID)', 'lock'], ['Server over HTTP (own copy, free port)', 'http'], ['Event streams', 'streams'], ['Safe defaults (Ask, Chronicler off)', 'defaults'], ['Update (setup/update.mjs)', 'update'], ['Agent guards (secrets, Always allow)', 'guards'], ['Brain (activity, orphans)', 'brain'], ['Scribe and Chronicler', 'scribe'], ['Cards after a restart', 'pending-cards'], ['Quick replies', 'quick-replies'], ['Models (SDK list)', 'models'], ['Data migration', 'migrate'], ['Platform', 'platform'], ['GitHub traffic archive', 'github-traffic'], ['Instructions & memory (paths, delete)', 'memory'], ['@file menu (suggestions)', 'file-suggest'], ['Rewind (file checkpoints)', 'rewind'], ['Changes in the chat (diff review)', 'diff-review'], ['Own copy of a parallel conversation (worktree)', 'worktrees'], ['Run at a bash block (run-command)', 'run-command'], ['Live dictation', 'live-dictation'], ['Claude app sessions (app-bridge)', 'app-bridge'], ['Chronicler: Claude app sessions', 'chronicler-app'],
+  const TESTS = [['Task office', 'task-office'], ['Sandbox (Learn)', 'sandbox'], ['Today', 'today'], ['Mail', 'mail'], ['Mail v2 (pass)', 'mail-pass'], ['Library', 'library'], ['Garden', 'garden'], ['Playground', 'playground'], ['Home prompts from brain skills', 'home-skills'], ['Context guard (hook)', 'context-guard'], ['Session status (waiting-sessions mod)', 'session-status'], ['Postman', 'postman'], ['Mac sleep', 'sleep'], ['Escalation (phone push)', 'escalation'], ['Scheduler (gate)', 'scheduler'], ['Mobile gateway', 'gateway'], ['Agentic Notch (pairing, session, presence)', 'notch'], ['City lock (without Touch ID)', 'lock'], ['Server over HTTP (own copy, free port)', 'http'], ['Event streams', 'streams'], ['State on the disk (store)', 'store'], ['Daily backup and restore', 'backup'], ['Crashes of the server', 'crashes'], ['Life of a turn (fake SDK)', 'turns'], ['Copies for a batch in one repository', 'copies'], ['Moved floors, broken world.json, push ban', 'floor-moves'], ['wake_when (real process)', 'wakeups'], ['Dictation (Whisper process)', 'dictation'], ['Workflow history', 'workflow-runs'], ['Safe defaults (Ask, Chronicler off)', 'defaults'], ['Update (setup/update.mjs)', 'update'], ['Agent guards (secrets, Always allow)', 'guards'], ['Brain (activity, orphans)', 'brain'], ['Scribe and Chronicler', 'scribe'], ['Cards after a restart', 'pending-cards'], ['Quick replies', 'quick-replies'], ['Models (SDK list)', 'models'], ['Data migration', 'migrate'], ['Platform', 'platform'], ['GitHub traffic archive', 'github-traffic'], ['Instructions & memory (paths, delete)', 'memory'], ['@file menu (suggestions)', 'file-suggest'], ['Rewind (file checkpoints)', 'rewind'], ['Changes in the chat (diff review)', 'diff-review'], ['Own copy of a parallel conversation (worktree)', 'worktrees'], ['Run at a bash block (run-command)', 'run-command'], ['Live dictation', 'live-dictation'], ['Claude app sessions (app-bridge)', 'app-bridge'], ['Chronicler: Claude app sessions', 'chronicler-app'],
     // EN/SK texts are mandatory: same keys and placeholders in both languages (a missing translation stops the check)
     ['Translation (server)', 'translation'], ['Translation (app)', 'translation-app'], ['Translation (Home)', 'translation-home'], ['Translation (Home app)', 'translation-home-app'], ['Translation (Mail)', 'translation-mail'], ['Translation (mobile)', 'translation-mobile']];
   const present = TESTS.filter(([, file]) => existsSync(path.join(ROOT, 'tests', `${file}.test.mjs`)));
@@ -190,7 +190,33 @@ async function app(parts, staticDone) {
       if (errors.length > ago) throw new Error(`${errors.length - ago}× ${errors[ago]}`);
       return 'city, floor, Work, Settings and Workroom without Home, no module API calls';
     };
-    return { ctx, page, step, errors, view, pending, drawn, roundCity, roundWithoutModules, basic: async () => {
+    // A new user without a Brain (world.json without `brain`) and with a single project: only their building stands in the city, no sample Brain with invented notes
+    const roundWithoutBrain = async () => {
+      const ago = errors.length, own = (u) => u.pathname.endsWith('/api/world');
+      await page.route(own, async (route) => {
+        const r = await route.fetch({ headers: { ...route.request().headers(), ...(keySelftest ? { 'x-city-key': keySelftest } : {}) } }), d = await r.json();
+        const b = d.buildings.find((x) => x.floors.length);
+        await route.fulfill({ response: r, json: { ...d, brain: null, controlCenter: null, home: [], modules: { home: false, mail: false, mobile: false }, buildings: [{ ...b, floors: b.floors.slice(0, 1) }] } });
+      });
+      await page.goto(URL_APP + '/?perf&time=13:00&noBrain', { waitUntil: 'load' });
+      await drawn();
+      await page.waitForTimeout(1500);
+      const st = await page.evaluate(async () => {
+        const imp = (f) => import(new URL(`app/${f}.js`, document.baseURI).href), { WORLD } = await imp('world'), { SOURCE } = await imp('source');
+        return { mode: SOURCE.mode, brain: SOURCE.brain, floors: WORLD.floors.size, floor: WORLD.floors.has('Second Brain'), card: getComputedStyle(document.getElementById('brainCard')).display, label: [...document.querySelectorAll('.vrLabel, .brainTag')].some((e) => /\b657\b|^Brain$|^Mozog$/.test(e.textContent.trim()) && e.offsetParent) };
+      });
+      if (st.mode !== 'isReal' || st.brain || st.floors !== 1 || st.floor || st.card !== 'none' || st.label) throw new Error(`Brain is still there: ${JSON.stringify(st)}`);
+      await page.keyboard.press('g'); await page.waitForTimeout(300); // the key of the Brain does nothing
+      await page.screenshot({ path: path.join(OUTPUT, `bez-mozgu-${original ? 'original' : 'layers'}.png`) });
+      await page.evaluate(async () => { const { WORLD } = await import(new URL('app/world.js', document.baseURI).href); const { enterFloor } = await import(new URL('app/navigation.js', document.baseURI).href); enterFloor([...WORLD.floors.keys()][0]); });
+      await pending(() => document.body?.dataset.view === 'floor'); await page.waitForTimeout(1000);
+      await page.screenshot({ path: path.join(OUTPUT, `bez-mozgu-${original ? 'original' : 'layers'}-poschodie.png`) });
+      await backToCity();
+      await page.unroute(own);
+      if (errors.length > ago) throw new Error(`${errors.length - ago}× ${errors[ago]}`);
+      return 'one building, no Brain in the city, on the floor and in the Overview';
+    };
+    return { ctx, page, step, errors, view, pending, drawn, roundCity, roundWithoutModules, roundWithoutBrain, basic: async () => {
     await step('App loads without console errors', async () => {
       await page.goto(URL_APP + '/?perf&time=13:00', { waitUntil: 'load' });
       await drawn();
@@ -258,8 +284,8 @@ async function app(parts, staticDone) {
   try {
     const groups = [
       async () => { const v = await visitor(parts.basic); await v.basic(); await v.ctx.close(); },
-      async () => { const v = await visitor(parts.layers); await v.step('Layers: round with Home interior', () => v.roundCity('layers'), 30000); await v.step('Core without modules: Layers', v.roundWithoutModules, 30000); await v.ctx.close(); },
-      async () => { const v = await visitor(parts.original, true); await v.step('Original city: round with Home interior', () => v.roundCity('original'), 40000); await v.step('Core without modules: Original city', v.roundWithoutModules, 30000); await v.ctx.close(); },
+      async () => { const v = await visitor(parts.layers); await v.step('Layers: round with Home interior', () => v.roundCity('layers'), 30000); await v.step('Core without modules: Layers', v.roundWithoutModules, 30000); await v.step('Without a Brain: Layers', v.roundWithoutBrain, 30000); await v.ctx.close(); },
+      async () => { const v = await visitor(parts.original, true); await v.step('Original city: round with Home interior', () => v.roundCity('original'), 40000); await v.step('Core without modules: Original city', v.roundWithoutModules, 30000); await v.step('Without a Brain: Original city', v.roundWithoutBrain, 30000); await v.ctx.close(); },
     ];
     if (CORES >= 8 && JOBS > 1) await Promise.all(groups.map((g) => g())); else for (const g of groups) await g();
     await staticDone;

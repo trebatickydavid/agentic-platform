@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { setState, DISTRICT } from './state.js';
 import { esc } from './utils.js';
+import { SOURCE } from './source.js';
 import { BUILDINGS, HOME_BUILDINGS, HOME_TEAM, BRAIN_COUNT } from './demo-data.js';
 import { WORLD } from './world.js';
 import { t as _t, tn as _tn } from './i18n.js';
@@ -57,6 +58,7 @@ export function buildCityLayers() {
 
   // roads to the Brain: to towers by slot, then to Home and Center (order as before, so the gray houses stay in their places)
   const paths = [...buildings.filter((B) => B.b.slot != null).sort((x, y) => x.b.slot - y.b.slot).map((B) => PATH_SLOT[B.b.slot]), ...(home.length ? [HOME_PATH] : []), ...(C ? [CONTROL_CENTER_PATH] : [])];
+  if (!SOURCE.brain && paths.length < 2) paths.length = 0; // no Brain and one building: a road would lead nowhere
   // plots, roads to the Brain, gray houses
   for (const B of buildings) {
     if (B.type === 'box') S.mesh(g, S.boxG(B.w + 1.4, 0.04, B.d + 1.4), S.mat(mix(B.c, 0.9)), B.x + B.w / 2, 0.02, B.z + B.d / 2, { edge: null, shadow: false });
@@ -147,12 +149,12 @@ export function buildCityLayers() {
   const fromFloor = (pa) => { const [cx, cz] = centerB(pa.B); return V3(cx, pa.y + 0.5, cz); };
   function refreshFlows() {
     const wants = new Set();
-    for (const pa of floor) if (pa.s === 'w' && pa.B.type !== 'disc' && (!pa.B.home || pa.j === 0)) wants.add(pa);
+    for (const pa of floor) if (SOURCE.brain && pa.s === 'w' && pa.B.type !== 'disc' && (!pa.B.home || pa.j === 0)) wants.add(pa);
     for (const [pa, f] of flows) if (!wants.has(pa)) { f.cancel(); flows.delete(pa); }
     for (const pa of wants) if (!flows.has(pa)) flows.set(pa, S.flow(g, fromFloor(pa), brainTarget, pa.B.c));
   }
   const listener = (type, d) => {
-    if (type !== 'brain' || temporary.length >= 6) return;
+    if (type !== 'brain' || !SOURCE.brain || temporary.length >= 6) return;
     const pa = floors.get(d.n)?.floor; if (!pa || flows.has(pa) || pa.B.type === 'disc') return;
     temporary.push({ f: S.flow(g, fromFloor(pa), brainTarget, pa.B.c), end: performance.now() + 2400 });
   };

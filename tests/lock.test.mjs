@@ -50,7 +50,7 @@ if (realPlatform !== 'win32') {
   L.lock(request('POST', r.key), url); assert.equal(L.verifyKey(request('GET', r.key), url), false);
   assert.equal((await with_('exit 1')).ok, false); assert.equal((await with_('exit 2')).ok, false);
 }
-console.warn = warn; for (const d of folders) fs.rmSync(d, { recursive: true, force: true });
+console.warn = warn; for (const d of folders) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 
 // the helper source: without it nobody on a Mac could unlock the City (0.2.0 to 0.4.1)
 assert.ok(fs.existsSync(SRC), 'lock/unlock.swift is missing in the package');

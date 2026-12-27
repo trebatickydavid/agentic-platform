@@ -12,6 +12,7 @@ import { copy, convState, md, size } from './conversations.js';
 import { attachVisuals } from './visual.js';
 import { ico } from './icons.js';
 import { t } from './i18n.js';
+import { closeChanges } from './changes.js'; // the Changes panel uses the same place next to the chat
 
 const INFO = new Map(); // `${base}\n${path}` → { info: { path, type, name, vault } | null, t }
 const PENDING = new Map(); // keys waiting for batch verification
@@ -86,6 +87,13 @@ export async function clickFile(path, base, meta) {
   if (meta) return openOutside(e.path, e.vault ? 'obsidian' : 'app');
   openPreview(e.path, base);
 }
+// Finder / Open buttons in the Files card under the reply: the path is verified like a click, then revealed or opened (Obsidian for the vault)
+export async function fileOutside(path, base, where) {
+  let e = fromMemory(base, path);
+  if (e === undefined) { demand(base, path); clearTimeout(verifyT); verifyT = 0; await sendVerification(); e = fromMemory(base, path); }
+  if (!e) return toastS(t('app.file.notFound', { path }));
+  openOutside(e.path, where === 'finder' || e.outside ? 'finder' : e.vault ? 'obsidian' : 'app');
+}
 async function openOutside(path, where) {
   try {
     const r = await fetch('/api/file/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, where }) });
@@ -99,6 +107,7 @@ async function openOutside(path, where) {
 const asPage = () => !S.asCode && read('html') !== 'code';
 export function openPreview(path, base, { auto = false } = {}) {
   if (!el) return;
+  closeChanges();
   const same = filePreview?.path === path;
   setState({ filePreview: { path, base } });
   document.body.classList.add('nsOpen');
@@ -122,18 +131,34 @@ async function load() {
     if (!r.ok || d.error) throw new Error(d.error || t('app.file.serverReturned', { code: r.status }));
     const unchanged = S.info && !S.error && S.info.changed === d.changed && S.info.size === d.size && S.info.path === d.path;
     S.info = d; S.error = ''; S.when = Date.now();
-    if (!unchanged) draw(true);
+    if (!unchanged) { if (d.type === 'office') { S.office = ''; S.officeError = ''; } draw(true); }
+    if (d.type === 'office' && !S.office) loadOffice(n, flow);
   } catch (e) {
     if (flow !== S.flow || filePreview !== n) return;
     S.error = e.message; S.when = Date.now(); draw(true);
   }
+}
+async function loadOffice(n, flow) { // Word, Excel, PowerPoint, Pages, Numbers, Keynote: HTML from macOS Quick Look (server files.js officePreview)
+  try {
+    const r = await fetch(`/api/file/office?path=${encodeURIComponent(n.path)}&base=${encodeURIComponent(n.base || '')}`, { cache: 'no-store' });
+    const d = await r.json().catch(() => ({}));
+    if (flow !== S.flow || filePreview !== n) return;
+    if (!r.ok || d.error) throw new Error(d.error || r.status);
+    S.office = d.html || ''; S.officeError = '';
+  } catch (e) { if (flow !== S.flow || filePreview !== n) return; S.officeError = e.message; }
+  draw(true);
 }
 // markdown: frontmatter as a yaml block, formulas and code as in bubbles; text: the whole file as a code block with the extension as the language
 const plot = (t) => '`'.repeat(Math.max(3, ...(t.match(/`+/g) || []).map((x) => x.length + 1)));
 const jeHtml = (d) => d && /^(html?|xhtml)$/i.test(String(d.extension || '').replace(/^\./, '')) && d.content != null;
 // HTML as a page (2026-11-17): an iframe with srcdoc and a sandbox without allow-same-origin = opaque origin, no access to the city, API or key.
 // Relative files next to the page (own css, images) are not loaded, CDN is.
+const fullBody = (d) => !S.error && ((jeHtml(d) && asPage()) || d?.type === 'pdf' || (d?.type === 'office' && S.office));
 function bodyHtml(d) {
+  // PDF in the browser's own viewer, Office / iWork as HTML from Quick Look in an iframe without scripts (2026-12-07)
+  if (d.type === 'pdf') return `<iframe class="nsWeb nsPdf" src="${esc(withKey(`/api/file/raw?path=${encodeURIComponent(d.path)}&z=${d.changed || ''}`))}" title="${esc(d.name)}"></iframe>`;
+  if (d.type === 'office' && S.office) return `<iframe class="nsWeb" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(S.office.replace(/\/api\/file\/office\/part\?[^"')\s]+/g, (u) => withKey(u.replace(/&amp;/g, '&'))))}" title="${esc(d.name)}"></iframe>`;
+  if (d.type === 'office' && !S.officeError) return `<div class="nsNote">${esc(t('app.file.loading'))}</div>`;
   if (jeHtml(d) && asPage()) return `<iframe class="nsWeb" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(d.content)}" title="${esc(d.name)}"></iframe>`;
   if (d.type === 'image') return `<div class="nsImage"><img src="${esc(withKey(`/api/file/raw?path=${encodeURIComponent(d.path)}&z=${d.changed || ''}`))}" alt="${esc(d.name)}" decoding="async"></div>`;
   if (d.type === 'md' || d.type === 'text') {
@@ -158,7 +183,7 @@ function draw(keepScrolling = false) {
   const rel = d?.rel || filePreview.path; el.querySelector('.nsRel').textContent = rel; el.querySelector('.nsRel').title = d?.path || filePreview.path;
   el.querySelector('[data-ns="obsidian"]').hidden = !d?.vault;
   const web = el.querySelector('[data-ns="web"]'); web.hidden = !jeHtml(d); web.textContent = asPage() ? t('app.file.code') : t('app.file.page');
-  body.classList.toggle('nsWebBody', !S.error && jeHtml(d) && asPage());
+  body.classList.toggle('nsWebBody', !!fullBody(d));
   if (WINDOW) document.title = (d?.name || name(filePreview.path)) + ' · ' + t('app.file.titleApp');
   body.innerHTML = S.error ? `<div class="nsError">${ico('warning')} ${esc(S.error)}</div>` : d ? bodyHtml(d) : `<div class="nsNote">${esc(t('app.file.loading'))}</div>`;
   attachVisuals(body);

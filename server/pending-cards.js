@@ -3,8 +3,8 @@
 // in data/pending-cards.json: { id: { type, conv, i, floor, when, tool?, enter?, key?, target?, targetAbs? } }. agents.js removes the record
 // when the card is settled or cancelled in the running server; on process exit (saveAll) the records stay and after the restart decide /
 // decideCard restore them (agents.js restoreCard). The Scribe's cards have their own record in data/scribe.json (scribe.js).
-import fs from 'node:fs';
 import path from 'node:path';
+import { readJson, saveJson } from './store.js';
 
 export const TYPES = new Set(['approve', 'hire', 'memory', 'questions']);
 export const MAX_AGE = 7 * 864e5; // older cards are shown as no longer valid
@@ -13,14 +13,13 @@ let FILE = null, S = {};
 export function init({ data, file } = {}) {
   FILE = file || (data ? path.join(data, 'pending-cards.json') : null); S = {};
   if (!FILE) return;
-  try { const x = JSON.parse(fs.readFileSync(FILE, 'utf8')); if (x && typeof x === 'object' && !Array.isArray(x)) S = x; } catch {}
+  S = readJson(FILE, {});
   let changed = false; // a record a month past expiry is no longer worth keeping (the card in the history stays "proposed" until clicked → expired)
   for (const [id, x] of Object.entries(S)) if (!x || typeof x !== 'object' || Date.now() - (x.when || 0) > MAX_AGE + 30 * 864e5) { delete S[id]; changed = true; }
   if (changed) save();
 }
 function save() {
-  if (!FILE) return;
-  try { const tmp = FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(S, null, 1)); fs.renameSync(tmp, FILE); } catch (e) { console.warn('pending-cards:', e.message); }
+  if (FILE) saveJson(FILE, S);
 }
 // JSON-safe copy of a tool input (strings longer than 200 kB are not kept: such a call is not worth repeating after a restart)
 const plain = (v) => { try { const s = JSON.stringify(v ?? null); return s.length > 200e3 ? null : JSON.parse(s); } catch { return null; } };
@@ -34,3 +33,5 @@ export function untrack(id) { if (id && S[id]) { delete S[id]; save(); return tr
 export const get = (id) => (id && S[id] ? { id, ...S[id] } : null);
 export const expired = (rec, now = Date.now()) => !rec || now - (rec.when || 0) > MAX_AGE;
 export const all = () => Object.entries(S).map(([id, x]) => ({ id, ...x }));
+// a floor got another id (agents.js moveFloors)
+export function moveFloors(map) { let n = 0; for (const x of Object.values(S)) if (map.has(x.floor)) { x.floor = map.get(x.floor); n++; } if (n) save(); return n; }

@@ -10,12 +10,12 @@
 //   POST …/cancel { id } → { ready }.
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CLAUDE_BIN, latestModel, cleanEnv, who, loadTeam } from './agents.js';
 import { extractJson, listFloors } from './router.js';
 import { t } from './i18n.js';
+import { readJson, writeJson } from './store.js';
 
 const MODEL = () => latestModel('opus') || 'opus'; // 2026-11-15: Opus splits (the newest Opus from the list, models.js)
 const TIMEOUT = 120000, MAX_TEXT = 12000, MAX_TASKS = 25, MAX_READY = 100;
@@ -110,13 +110,15 @@ export async function startTask(d, { sendMessage, findFloor }) {
 // ---------- prepared tasks (data/dispecing.json) ----------
 
 function load() {
-  try { const j = JSON.parse(fs.readFileSync(FILE, 'utf8')); return Array.isArray(j.ready) ? j.ready : []; } catch { return []; }
+  const ready = FILE && readJson(FILE, {}).ready; return Array.isArray(ready) ? ready : [];
 }
 function save(ready) {
   if (!FILE) throw error(t('server.dispatch.withoutRepository'), 500);
-  const tmp = FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify({ ready }, null, 1)); fs.renameSync(tmp, FILE);
+  writeJson(FILE, { ready });
 }
 export const dispatchState = () => ({ ready: load() });
+// a floor got another id (server.js): prepared tasks go with it
+export function moveFloors(map) { const list = load(), n = list.filter((u) => map.has(u.floor)); if (!n.length) return 0; for (const u of n) u.floor = map.get(u.floor); save(list); return n.length; }
 
 export function prepareTask(d, { findFloor }) {
   const message = String(d?.message || '').trim(), floor = String(d?.floor || '').trim(), agent = String(d?.agent || 'lead').trim() || 'lead';

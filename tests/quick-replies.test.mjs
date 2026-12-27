@@ -2,7 +2,7 @@
 // (agents.js normalizeQuickReplies) and when the app shows them (public/app/quick-replies.js). No Claude, no DOM, no dates.
 process.env.AGENTIC_LANG = 'sk';
 import assert from 'node:assert/strict';
-import { normalizeQuickReplies } from '../server/agents.js';
+import { normalizeQuickReplies, repliesIgnored } from '../server/agents.js';
 import { openQuickReplies } from '../public/app/quick-replies.js';
 
 // ---------- server: normalizing ----------
@@ -28,4 +28,16 @@ assert.equal(openQuickReplies({ ...done, parent: 'k0' }, [u, a, R]), null, 'not 
 assert.equal(openQuickReplies(done, [u, a]), null, 'no replies');
 assert.equal(openQuickReplies(done, [u, a, { type: 'replies', id: 'r2', replies: [] }]), null, 'empty replies');
 assert.equal(openQuickReplies(done, [u, { ...R, id: 'old' }, a, u, a, R]).id, 'r1', 'only the newest');
+
+// ---------- server: ignored buttons block new ones (2026-12-03) ----------
+const Q = { type: 'replies', id: 'q1', replies: [{ label: 'Hotovo', text: 'Hotovo' }, { label: 'Ešte nie', text: 'Ešte som to neskúšal.' }] };
+const U = (text) => ({ type: 'user', text });
+assert.equal(repliesIgnored([U('a'), a]), false, 'no buttons yet');
+assert.equal(repliesIgnored([U('a'), a, Q]), false, 'shown, user has not answered yet');
+assert.equal(repliesIgnored([U('a'), a, Q, U('Hotovo'), a]), false, 'clicked (label)');
+assert.equal(repliesIgnored([U('a'), a, Q, U('Ešte som to neskúšal.'), a]), false, 'clicked (own text)');
+assert.equal(repliesIgnored([U('a'), a, Q, U('sprav ešte toto'), a]), true, 'ignored in the last message');
+assert.equal(repliesIgnored([U('a'), a, Q, U('x'), a, U('y'), a, U('z'), a]), true, 'ignored 3 messages ago still counts');
+assert.equal(repliesIgnored([U('a'), a, Q, U('x'), a, U('y'), a, U('z'), a, U('w'), a]), false, 'older than 3 user messages is forgotten');
+assert.equal(repliesIgnored(null), false, 'no list');
 console.log('quick-replies: ok');

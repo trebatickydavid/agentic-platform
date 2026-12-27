@@ -4,15 +4,18 @@
 // (status, durationMs, phases, workflowName). Meta (name, description, phases) of a running run: the session script
 // <sid>/workflows/scripts/*-<runId>.js, otherwise the project's .claude/workflows/*.js whose phases cover the journal phases.
 // Discovery every 30 s (readdir of the floor's project folders), live runs every 4 s (only appended bytes of journal.jsonl).
+// Transcripts of the agents have megabytes, so they are read in pieces and the server answers others in between (test: tests/workflow-runs.test.mjs).
 // A key started without a result after the run finished = failed. Closed cards: data/workflow-closed.json. Reads only, writes only that file.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import vm from 'node:vm';
+import { readJson as readState, saveJson } from './store.js';
 import { units, toPercent } from './usage.js'; // tokens → units → % of the 5 h window (the same calibration as the rest of the City)
 
 const PROJECTS = path.join(os.homedir(), '.claude', 'projects');
 const SCAN_MS = 30e3, TICK_MS = 4e3, SHOW_FINISHED_H = 12, STALE_MS = 10 * 60e3, ABANDONED_MS = 12 * 3600e3; // stale: no write to the journal nor any running agent's transcript for 10 min (a stopped run writes no summary)
+const PIECE = 256 * 1024, EMPTY = Buffer.alloc(0); // bytes of a transcript read at once
 const RUNS = new Map(); // runId → run
 let CFG = null, closed = new Set(), tickT = null, lastScan = 0;
 
@@ -53,13 +56,17 @@ export function applyLines(run, lines) {
   }
 }
 
+// new bytes → complete lines; the unfinished line waits in r.rest as bytes, a piece may also end in the middle of a character
+function linesOf(r, buf) {
+  const i = buf.lastIndexOf(10); if (i < 0) { r.rest = Buffer.concat([r.rest, buf]); return []; }
+  const lines = Buffer.concat([r.rest, buf.subarray(0, i)]).toString('utf8').split('\n'); r.rest = Buffer.from(buf.subarray(i + 1));
+  return lines;
+}
 function readNew(run) {
   const st = statQ(run.journal); if (!st || st.size <= run.offset) return false;
   let buf; try { const fd = fs.openSync(run.journal, 'r'); try { buf = Buffer.alloc(st.size - run.offset); fs.readSync(fd, buf, 0, buf.length, run.offset); } finally { fs.closeSync(fd); } } catch { return false; }
   run.offset = st.size;
-  const txt = run.rest + buf.toString('utf8'), lines = txt.split('\n');
-  run.rest = lines.pop(); // an unfinished line waits for the next read
-  const before = run.agents.size; applyLines(run, lines);
+  const lines = linesOf(run, buf), before = run.agents.size; applyLines(run, lines);
   if (run.first) { // first read of a run already in progress: start times from the agents' transcripts
     run.first = false;
     for (const a of run.agents.values()) { const s = statQ(path.join(run.dir, `agent-${a.agentId}.jsonl`)); if (s) { a.start = s.birthtimeMs; if (a.state === 'done') a.end = s.mtimeMs; } }
@@ -79,15 +86,23 @@ export function unitsOfLines(lines, seen) {
   }
   return j;
 }
-function readUnits(run) {
-  let ch = false;
+// → true when something was added. Two callers at once (the tick, the history) wait for the same reading; a finished run is counted only once.
+const readUnits = async (run) => (run.counted ? false : (run.reading ||= countUnits(run).finally(() => { run.reading = null; })));
+async function countUnits(run) {
+  const last = !!run.finished; let ch = false;
   for (const a of run.agents.values()) for (const id of a.ids || [a.agentId]) {
     const f = path.join(run.dir, `agent-${id}.jsonl`), st = statQ(f); if (!st) continue;
-    const u = run.usage.get(id) || { off: 0, rest: '', seen: new Set() }; run.usage.set(id, u);
+    const u = run.usage.get(id) || { off: 0, rest: EMPTY, seen: new Set() }; run.usage.set(id, u);
     if (st.size <= u.off) continue;
-    try { const fd = fs.openSync(f, 'r'); try { const b = Buffer.alloc(st.size - u.off); fs.readSync(fd, b, 0, b.length, u.off); const lines = (u.rest + b.toString('utf8')).split('\n'); u.rest = lines.pop(); run.units += unitsOfLines(lines, u.seen); } finally { fs.closeSync(fd); } } catch { continue; }
-    u.off = st.size; ch = true;
+    let fh; try {
+      fh = await fs.promises.open(f, 'r');
+      while (u.off < st.size) {
+        const { bytesRead, buffer } = await fh.read({ buffer: Buffer.allocUnsafe(Math.min(PIECE, st.size - u.off)), position: u.off }); if (!bytesRead) break;
+        u.off += bytesRead; run.units += unitsOfLines(linesOf(u, buffer.subarray(0, bytesRead)), u.seen); ch = true;
+      }
+    } catch { /* a live run tries again on the next tick */ } finally { await fh?.close().catch(() => {}); }
   }
+  if (last) { run.counted = true; run.usage.clear(); }
   return ch;
 }
 
@@ -111,6 +126,7 @@ function findMeta(run) {
 function finish(run) {
   const j = readJson(path.join(run.sessionDir, 'workflows', run.id + '.json'));
   if (!j) return false;
+  readNew(run); // the summary is written last, so now the journal has every result
   run.finished = { status: j.status || 'completed', durationMs: j.durationMs || 0, agentCount: j.agentCount || 0, totalTokens: j.totalTokens || 0, summary: String(j.summary || '').slice(0, 300) };
   run.end = run.start + (j.durationMs || 0) || Date.now();
   const m = parseMeta(j.script); // the summary carries the exact script of the run
@@ -142,10 +158,10 @@ function addRun(floor, sessionDir, runDir) {
   if (!done && Date.now() - st.mtimeMs > ABANDONED_MS) return; // abandoned long ago (no summary, no writes)
   RUNS.set(id, makeRun(floor, sessionDir, runDir));
 }
-function makeRun(floor, sessionDir, runDir) {
+function makeRun(floor, sessionDir, runDir) { // without the usage, that one is read by readUnits()
   const id = path.basename(runDir), journal = path.join(runDir, 'journal.jsonl'), st = statQ(journal);
-  const run = { id, floor: floor.id, paths: floor.paths || [floor.path], sid: path.basename(sessionDir), sessionDir, dir: runDir, journal, offset: 0, rest: '', first: true, agents: new Map(), phasesSeen: [], meta: null, start: st?.birthtimeMs || 0, end: 0, finished: null, stale: false, sig: '', usage: new Map(), units: 0 };
-  readNew(run); agentTypes(run); run.meta = findMeta(run); finish(run); readUnits(run);
+  const run = { id, floor: floor.id, paths: floor.paths || [floor.path], sid: path.basename(sessionDir), sessionDir, dir: runDir, journal, offset: 0, rest: EMPTY, first: true, agents: new Map(), phasesSeen: [], meta: null, start: st?.birthtimeMs || 0, end: 0, finished: null, stale: false, sig: '', usage: new Map(), units: 0, counted: false, reading: null };
+  readNew(run); agentTypes(run); run.meta = findMeta(run); finish(run);
   return run;
 }
 // every run folder of every floor: cb(floor, sessionDir, runDir)
@@ -171,35 +187,44 @@ function scan() { lastScan = Date.now(); eachRunDir(addRun); }
 
 // ---------- history (2026-11-29): finished runs of the last 30 days, closed ones too; finished runs do not change, so cached ----------
 const HIST = new Map(), HISTORY_DAYS = 30;
-export function historyRuns() {
-  const from = Date.now() - HISTORY_DAYS * 864e5, out = [];
+let loading = null;
+export const historyRuns = () => (loading ||= loadHistory().finally(() => { loading = null; })); // two windows at once share one reading
+async function loadHistory() {
+  const from = Date.now() - HISTORY_DAYS * 864e5, found = [], out = [];
   eachRunDir((floor, sessionDir, runDir) => {
     const id = path.basename(runDir), st = statQ(path.join(sessionDir, 'workflows', id + '.json'));
-    if (!st || st.mtimeMs < from) return; // running or older
-    let run = HIST.get(id) || (RUNS.get(id)?.finished ? RUNS.get(id) : null);
-    if (!run) { run = makeRun(floor, sessionDir, runDir); if (!run.finished) return; }
-    HIST.set(id, run);
-    const { agents, list, ...x } = summary(run); out.push({ ...x, closed: closed.has(id) });
+    if (st && st.mtimeMs >= from) found.push({ id, floor, sessionDir, runDir }); // otherwise running or older
   });
+  for (const { id, floor, sessionDir, runDir } of found) {
+    let run = HIST.get(id) || (RUNS.get(id)?.finished ? RUNS.get(id) : null);
+    if (!run) { run = makeRun(floor, sessionDir, runDir); if (!run.finished) continue; }
+    HIST.set(id, run); await readUnits(run);
+    const { agents, list, ...x } = summary(run); out.push({ ...x, closed: closed.has(id) });
+  }
   return out.sort((a, b) => b.start - a.start);
 }
 export function runDetail(id) { const run = RUNS.get(String(id || '')) || HIST.get(String(id || '')); if (!run) throw Object.assign(new Error('unknown run'), { code: 404 }); return { ...summary(run), closed: closed.has(run.id) }; }
 
-function tick() {
+let ticking = false; // the first reading of a large run may take longer than the pause between two ticks
+async function tick() {
+  if (ticking) return; ticking = true;
   try {
     if (Date.now() - lastScan > SCAN_MS) scan();
     const changed = new Set();
     for (const run of RUNS.values()) {
-      if (run.finished) continue;
-      let ch = readNew(run);
-      agentTypes(run); if (readUnits(run)) ch = true;
-      if (!run.meta && run.phasesSeen.length) run.meta = findMeta(run);
-      if (finish(run)) ch = true;
-      else { const m = statQ(run.journal)?.mtimeMs || 0, live = [...run.agents.values()].some((a) => a.state === 'running' && Date.now() - (statQ(path.join(run.dir, `agent-${a.agentId}.jsonl`))?.mtimeMs || 0) < STALE_MS); const st = !live && Date.now() - m > STALE_MS; if (st !== run.stale) { run.stale = st; ch = true; } }
+      if (run.counted) continue; // finished and counted, nothing changes any more
+      let ch = false;
+      if (!run.finished) {
+        ch = readNew(run); agentTypes(run);
+        if (!run.meta && run.phasesSeen.length) run.meta = findMeta(run);
+        if (finish(run)) ch = true;
+        else { const m = statQ(run.journal)?.mtimeMs || 0, live = [...run.agents.values()].some((a) => a.state === 'running' && Date.now() - (statQ(path.join(run.dir, `agent-${a.agentId}.jsonl`))?.mtimeMs || 0) < STALE_MS); const st = !live && Date.now() - m > STALE_MS; if (st !== run.stale) { run.stale = st; ch = true; } }
+      }
+      if (await readUnits(run)) ch = true; // after finish(), so a finished run is counted with everything in it
       const s = JSON.stringify(summary(run)); if (ch || s !== run.sig) { run.sig = s; changed.add(run.floor); }
     }
     for (const f of changed) CFG.emit({ kind: 'workflows', floor: f, runs: floorRuns(f) });
-  } catch (e) { console.error('workflow-runs:', e.message); }
+  } catch (e) { console.error('workflow-runs:', e.message); } finally { ticking = false; }
 }
 
 export function floorRuns(floorId) { return [...RUNS.values()].filter((r) => r.floor === floorId && !closed.has(r.id)).sort((a, b) => b.start - a.start).map(summary); }
@@ -209,14 +234,14 @@ export function allRuns() { return [...RUNS.values()].filter((r) => !closed.has(
 export function closeRun({ id } = {}) {
   const run = RUNS.get(String(id || '')); if (!run) throw Object.assign(new Error('unknown run'), { code: 404 });
   closed.add(run.id); if (run.finished) HIST.set(run.id, run); RUNS.delete(run.id);
-  try { fs.writeFileSync(path.join(CFG.data, 'workflow-closed.json'), JSON.stringify([...closed].slice(-500))); } catch {}
+  saveJson(path.join(CFG.data, 'workflow-closed.json'), [...closed].slice(-500), { indent: 0 });
   CFG.emit({ kind: 'workflows', floor: run.floor, runs: floorRuns(run.floor) });
   return { ok: true };
 }
 
 export function setWorkflowRuns({ data, emit, floors }) {
   CFG = { data, emit, floors };
-  try { closed = new Set(JSON.parse(fs.readFileSync(path.join(data, 'workflow-closed.json'), 'utf8'))); } catch {}
+  closed = new Set(readState(path.join(data, 'workflow-closed.json'), [], { valid: Array.isArray }));
   clearInterval(tickT); tickT = setInterval(tick, TICK_MS); tickT.unref?.();
   tick();
 }
@@ -236,7 +261,7 @@ function transcriptTimes(f) {
     } finally { fs.closeSync(fd); }
   } catch { return null; }
 }
-export function runTimeline(id) {
+export async function runTimeline(id) { // one transcript after another, the server answers others in between
   const run = RUNS.get(String(id || '')) || HIST.get(String(id || '')); if (!run) throw Object.assign(new Error('unknown run'), { code: 404 });
   const tries = [], lastOf = new Map(), result = new Set();
   for (const ln of fs.readFileSync(run.journal, 'utf8').split('\n')) {
@@ -244,11 +269,12 @@ export function runTimeline(id) {
     if (e.type === 'started' && e.key) { lastOf.set(e.key, tries.length); tries.push({ key: e.key, agentId: e.agentId, label: e.label || '', phase: e.phase || '' }); }
     else if (e.type === 'result' && e.key) result.add(e.key);
   }
-  const agents = tries.map((a, i) => {
+  const agents = [];
+  for (const [i, a] of tries.entries()) {
     const t = transcriptTimes(path.join(run.dir, `agent-${a.agentId}.jsonl`)), m = readJson(path.join(run.dir, `agent-${a.agentId}.meta.json`));
-    let pct = 0; try { pct = toPercent(unitsOfLines(fs.readFileSync(path.join(run.dir, `agent-${a.agentId}.jsonl`), 'utf8').split('\n'), new Set())); } catch {}
-    return { pct, label: a.label, phase: a.phase, agentType: m?.agentType || '', start: t?.start || 0, end: t?.end || 0, state: lastOf.get(a.key) === i && result.has(a.key) ? 'done' : 'failed', retry: lastOf.get(a.key) !== i };
-  }).filter((a) => a.start);
+    let pct = 0; try { pct = toPercent(unitsOfLines((await fs.promises.readFile(path.join(run.dir, `agent-${a.agentId}.jsonl`), 'utf8')).split('\n'), new Set())); } catch {}
+    agents.push({ pct, label: a.label, phase: a.phase, agentType: m?.agentType || '', start: t?.start || 0, end: t?.end || 0, state: lastOf.get(a.key) === i && result.has(a.key) ? 'done' : 'failed', retry: lastOf.get(a.key) !== i });
+  }
   const s = summary(run);
-  return { id: run.id, floor: run.floor, name: s.name, description: s.description, phases: (run.meta?.phases || []).map((p) => ({ title: p.title, detail: p.detail })), status: s.status, totalTokens: s.totalTokens, agents };
+  return { id: run.id, floor: run.floor, name: s.name, description: s.description, phases: (run.meta?.phases || []).map((p) => ({ title: p.title, detail: p.detail })), status: s.status, totalTokens: s.totalTokens, agents: agents.filter((a) => a.start) };
 }

@@ -56,4 +56,4 @@ assert.throws(() => m.changeSleep({ mode: 'x' }), /režim/);
 // restart: held=true in the file and common -> releases
 fs.writeFileSync(dir + '/sleep.json', JSON.stringify({ mode: 'common', held: true })); reset();
 m.setSleep({ data: dir, execute, activity: () => update, alert() {}, clock: () => t }); assert.deepEqual(pm(), ['sudo -n /usr/bin/pmset -a disablesleep 0']);
-m.releaseSleep(); fs.rmSync(dir, { recursive: true, force: true }); console.log('OK');
+m.releaseSleep(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); console.log('OK');

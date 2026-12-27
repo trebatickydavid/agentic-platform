@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { writeFile } from './store.js';
 
 const nfc = (s) => String(s).normalize('NFC');
 export let BRAIN = null; // brain root (absolute), set by setBrain() from world.json `brain.path`
@@ -145,7 +146,7 @@ export function trimFile(file = FILE, now = Date.now()) {
   try {
     if (!file || !fs.existsSync(file)) return;
     const limit = now - DAYS * 86400e3, all = loadEvents(file), remains = all.filter((u) => u.when >= limit);
-    if (remains.length !== all.length) fs.writeFileSync(file, remains.map((u) => JSON.stringify(u)).join('\n') + (remains.length ? '\n' : ''));
+    if (remains.length !== all.length) writeFile(file, remains.map((u) => JSON.stringify(u)).join('\n') + (remains.length ? '\n' : ''));
   } catch (e) { console.warn('mozog-aktivita (orezanie):', e.message); }
 }
 

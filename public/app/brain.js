@@ -131,7 +131,7 @@ function questionsHtml(D) {
     const id = esc(q.id), dis = M0.replies.has(q.id) ? ' disabled' : '';
     const context = [q.context, q.floorN, q.file].filter(Boolean).map(esc).join(' · ');
     h += `<div class="mzQuestion"><b>${esc(q.question)}</b>${context ? `<div class="mzQuestionK">${context}</div>` : ''}`
-      + (q.options?.length ? `<div class="mzQuestionM">${q.options.map((m, i) => `<button class="btn no" type="button" data-mz="otzv" data-id="${id}" data-v="${i}"${dis}>${esc(m)}</button>`).join('')}</div>` : '')
+      + (q.options?.length ? `<div class="mzQuestionM">${q.options.map((m, i) => `<button class="btn no" type="button" data-mz="otzv" data-id="${id}" data-opt="${i}"${dis}>${esc(m)}</button>`).join('')}</div>` : '')
       + `<div class="mzQuestionIn"><input type="text" data-mzin="${id}" value="${esc(M0.custom.get(q.id) || '')}" placeholder="${esc(t('app.brain.own'))}" maxlength="1000">`
       + `<button class="btn ok" type="button" data-mz="otzt" data-id="${id}"${dis}>${esc(t('app.brain.send'))}</button><button class="btn no" type="button" data-mz="otzp" data-id="${id}"${dis}>${esc(t('app.brain.skip'))}</button></div></div>`;
   }
@@ -183,7 +183,7 @@ export function initBrain() {
     if (d.mz === 'conv') return void (d.floor ? openConvWhere({ floor: d.floor, id: d.conv }) : openConv(d.conv));
     if (d.mz === 'more') { M0.more = !M0.more; return renderConv(true); }
     if (d.mz === 'proposed') return void proposeConnections();
-    if (d.mz === 'otzv') return void answer(d.id, { choice: Number(d.v) });
+    if (d.mz === 'otzv') return void answer(d.id, { choice: Number(d.opt) });
     if (d.mz === 'otzp') return void answer(d.id, { skip: true });
     if (d.mz === 'otzt') { const text = (M0.custom.get(d.id) || '').trim(); if (!text) return void toast(t('app.brain.writeReply')); return void answer(d.id, { text }); }
     if (d.mz === 'chronicler') return void startChronicler();

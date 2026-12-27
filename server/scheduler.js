@@ -16,9 +16,24 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { agentRun, error, day, tail, p2, skillText } from './agent-runs.js';
 import { t as tl } from './i18n.js';
+import { BRAIN } from './brain-activity.js';
+import { readJson, saveJson } from './store.js';
+
+// Finished run → the brain's error script, when it has one (2026-12-07): a failed run is stored as `mesto:<task>` and the morning overview shows it
+// as a 🔴 block, a successful one clears it. Only when the brain has that script; any error here is ignored (never blocks the scheduler).
+export function reportRun(task, ok, message = '') {
+  try {
+    if (!BRAIN) return;
+    const script = path.join(BRAIN, '_system', 'chyby.py');
+    if (!fs.existsSync(script)) return;
+    const args = ['-I', script, ok ? 'ok' : 'chyba', `mesto:${task}`];
+    if (!ok) args.push(String(message || '').replace(/\s+/g, ' ').slice(0, 280) || 'run failed');
+    execFile('python3', args, { cwd: BRAIN, timeout: 10e3 }, () => {});
+  } catch {}
+}
 
 // Scheduled-task skills live in ~/.claude/scheduled-tasks/<folder>/SKILL.md. Task ids are English; existing
 // installations keep the older folder names, so an English folder wins and the legacy one is the fallback.
@@ -55,7 +70,7 @@ export function newScheduler(o) {
   const running = {}; // task → { conv, from, how, date } while running
 
   const ul = (u) => (S.tasks[u] ||= { enabled: false, day: null, runs: [] });
-  const save = () => { if (DATA_FILE) fs.writeFileSync(DATA_FILE, JSON.stringify({ ...S, running }, null, 1)); };
+  const save = () => { if (DATA_FILE) saveJson(DATA_FILE, { ...S, running }); };
   const notify = () => emit({ kind: o.kind, type: o.kind });
   const times = (u) => TASKS[u].times || [[TASKS[u].h, TASKS[u].m]];
 
@@ -99,6 +114,7 @@ export function newScheduler(o) {
     x.runs.unshift({ when: new Date().toISOString(), from: running[u]?.from || null, conv: null, ...b }); x.runs = x.runs.slice(0, MAX_RUNS);
     delete running[u]; save(); notify();
     if (b.skipped) return; // nothing changed, afterRun (mirror refresh, cache) is not needed
+    reportRun(u, !!b.ok, b.message);
     try { o.afterRun?.(u, { ok: !!b.ok }); } catch (e) { console.warn(`${o.kind} (${u}) poBehu:`, e.message); }
   }
 
@@ -176,8 +192,7 @@ export function newScheduler(o) {
 
   function set(n) {
     DATA_FILE = path.join(n.data, o.file); emit = n.emit || emit; sendMessage = n.sendMessage; stop = n.stop || null;
-    let saved = null;
-    try { saved = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch {}
+    const saved = readJson(DATA_FILE, null);
     if (saved?.tasks) S.tasks = saved.tasks;
     for (const [u, b] of Object.entries(saved?.running || {})) if (TASKS[u]) endRun(u, { how: b.how || 'manual', date: b.date || null, conv: b.conv || null, ok: false, message: tl('server.scheduler.restart') });
     save();

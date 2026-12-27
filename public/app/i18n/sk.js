@@ -5,4 +5,5 @@ import city from './sk-city.js';
 import workroom from './sk-workroom.js';
 import settings from './sk-settings.js';
 import base from './sk-base.js';
-export default { ...conv, ...panel, ...city, ...workroom, ...settings, ...base };
+import learn from './sk-learn.js';
+export default { ...conv, ...panel, ...city, ...workroom, ...settings, ...base, ...learn };

@@ -109,6 +109,6 @@ assert.equal(msg('k1', 0).resolved, 'povolené'); assert.equal(msg('k1', 5).reso
 assert.equal(msg('k1', 1).done, true); assert.equal(msg('k1', 2).status, 'yes'); assert.deepEqual(msg('k1', 3).answers, ['modrá']);
 assert.equal(pendingCards.all().length, 0, 'all records settled');
 
-fs.rmSync(T, { recursive: true, force: true });
+fs.rmSync(T, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 console.log('pending-cards: OK');
 process.exit(0);

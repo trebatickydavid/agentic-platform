@@ -7,7 +7,7 @@ import { BUILDINGS, HOME, HOME_BUILDINGS, HOME_TEAM } from './demo-data.js';
 import { M, loadModules } from './modules.js';
 import { WORLD, tickWorld, createWorld } from './world.js';
 import { clock, labelRenderer, renderer, PR_LIMIT } from './scene-base.js';
-import { initPanel, setCrumbs, refreshPanel, refreshTeam, selectAgent, selectHouseAgent } from './panel.js';
+import { initPanel, setCrumbs, refreshPanel, refreshTeam, selectAgent, selectHouseAgent, toast } from './panel.js';
 import { addressReady, readAddress, initNavigation, setSkin, openAddress, enterInterior, enterFloor } from './navigation.js';
 import { PERF } from './perf.js';
 import { initSource, loadWorld, SOURCE } from './source.js';
@@ -17,12 +17,14 @@ import { initControlCenter, afterRefresh } from './control-center.js';
 import { CONV_STORE } from './api.js';
 import { initPointOut } from './point-out.js';
 import { initSettings } from './settings.js';
+import { initTour } from './tour.js';
 import { hasHomeChat, openConv } from './conversations.js';
 import { initPalette } from './command-palette.js';
 import { initTopbar } from './topbar.js';
 import { openWindowFromAddress } from './file-view.js';
 import { openDispatchChat } from './dispatch.js';
 import { initWorkroom, openWorkroom, workroomSaved } from './workroom.js';
+import { initAppSessions } from './app-sessions.js'; // Claude app sessions in the dispatch (2026-12-08)
 import { agentIcon } from './icons.js';
 import { initLanguage, t as tr, tn as trn } from './i18n.js';
 import { initTheme } from './theme.js';
@@ -39,6 +41,7 @@ if (SOURCE.mode === 'isReal') M.mail?.loadMail(2000); // Mail: flag on the mailb
 if (SOURCE.mode === 'isReal') M.home?.loadPostman(2000); // Postman: letter and flag in 3D, Home button, not awaited
 if (SOURCE.mode === 'isReal') M.home?.loadSorting(2000); // Sorting center: flag and cart in 3D, not awaited
 initSettings(); initSource(); initPanel(); initNavigation(); // panel and navigation events (in the prototype they were directly at top level)
+if (SOURCE.settingsError) toast(tr('app.source.settingsError', { error: SOURCE.settingsError }), 20000); // broken world.json: the server keeps the last valid settings
 
 // ---------- mouse ----------
 const tip = $('tip');
@@ -76,6 +79,7 @@ initPointOut(); // ⚑ To the Control Center: button in the header and the U key
 initPalette(); // ⌘K: quick search and jumps
 initTopbar(); // v19 bar: "Search ⌘K" and "waiting for you N"
 initWorkroom(); // Workroom (UX audit wave 3): button, W key, list and mini status
+initAppSessions(); // Claude app sessions: Waiting for you (Claude app), read-only preview, context guard
 initControlCenter(); // Control Center: git status for the bar and the building label
 await Promise.all(['500 44px "JetBrains Mono"', '600 34px Figtree'].map((f) => document.fonts.load(f).catch(() => {})));
 await Promise.all([homeLoaded, taskOfficeLoaded]); // HOME must be filled before buildHome (boards and labels in 3D)
@@ -95,6 +99,7 @@ else if (STANDALONE) { // standalone conversation window: ?conv=<id>#<floor>, th
 else if (location.hash) await openAddress(readAddress()); // #floor, #floor/conv, #home:k, #module:k (navigation.js, UX audit wave 1)
 // The Workroom is remembered (F5 stays in it): the address #praca/… opens it by itself, without an address (or after the app self-refresh) according to localStorage
 if (!STANDALONE && !workroom && workroomSaved() && (!location.hash || location.hash.startsWith('#work'))) await openWorkroom();
+initTour(); // first-run tour (onboarding 2026-12-03): only once, in the city overview
 addressReady(); // from now on the place in the app is written to the address
 { // Agentic Notch: ?openFloor=<floor id>&openConv=<conversation id> at start (?conv is taken by the standalone window) or a navigate event that came before the app was built
   const q = new URLSearchParams(location.search), floor = q.get('openFloor');
@@ -102,6 +107,14 @@ addressReady(); // from now on the place in the app is written to the address
   NAV.ready = true; NAV.pending = null;
   if (floor) { q.delete('openFloor'); q.delete('openConv'); history.replaceState(null, '', location.pathname + (q.size ? '?' + q : '') + location.hash); }
   if (go && !STANDALONE) goNavigate(go);
+}
+{ // Quick input (quick-input.js): the address /?quick (global shortcut, scripts/quick-input.sh) or the launch of an installed app with such an address; the lock already passed above
+  const wantsQuick = (u) => { try { return new URL(u, location.href).searchParams.has('quick'); } catch { return false; } };
+  const quick = () => import('./quick-input.js').then((m) => m.openQuick());
+  if (!STANDALONE) {
+    if (wantsQuick(location.href)) { const q = new URLSearchParams(location.search); q.delete('quick'); history.replaceState(null, '', location.pathname + (q.size ? '?' + q : '') + location.hash); quick(); }
+    window.launchQueue?.setConsumer((p) => { if (p.targetURL && wantsQuick(p.targetURL)) quick(); });
+  }
 }
 if (new URLSearchParams(location.search).has('universal') && active === city && city.universalView) setTimeout(() => city.flyOn(city.universalView.t.clone(), city.universalView.p.clone()), 1200);
 if (new URLSearchParams(location.search).has('control-center') && active === city && city.controlCenterView) setTimeout(() => city.flyOn(city.controlCenterView.t.clone(), city.controlCenterView.p.clone()), 1200);

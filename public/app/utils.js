@@ -14,4 +14,6 @@ export const CALM_FEW = new URLSearchParams(location.search).get('calm') === 'fe
 // today's date in local time as 'YYYY-MM-DD' (Home tasks are compared as strings)
 export const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // "5 min ago", "3 h ago", "yesterday", "12 d ago" from a time in ms
+// idle time in the context guard (2026-12-13): minutes up to 90, then hours ("13 h", not "807 min")
+export const idleText = (min) => (min < 90 ? `${Math.round(min)} min` : `${Math.round(min / 60)} h`);
 export const ago = (ms) => { const m = (Date.now() - ms) / 60000; return m < 2 ? T('app.utils.nowMin') : m < 60 ? T('app.utils.agoMin', { n: Math.round(m) }) : m < 24 * 60 ? T('app.utils.agoH', { n: Math.round(m / 60) }) : m < 48 * 60 ? T('app.utils.yesterday') : T('app.utils.agoD', { n: Math.round(m / 1440) }); };

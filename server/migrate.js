@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeFile } from './store.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_APP = path.dirname(HERE); // app root (data/, world.json); HERE = server/ (migrate-map.json)
@@ -265,7 +266,7 @@ export function migrate({ root = ROOT_APP, dryRun = false, now = Date.now(), log
     }
   }
   if (report.world && !dryRun) { // last: world.json marks a finished migration
-    fs.writeFileSync(worldFile, JSON.stringify(report.world.content, null, 2) + '\n');
+    writeFile(worldFile, JSON.stringify(report.world.content, null, 2) + '\n');
     log('world.json created from svet.json (svet.json kept)');
   }
   if (report.world) delete report.world.content;

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { active, houseAgent, homeModule, filter, city, setState, workroom, DISTRICT, selectedAgent } from './state.js';
 import { $, esc, ago, rnd, STANDALONE, pick } from './utils.js';
+import { SOURCE } from './source.js';
 import { BUILDINGS, HOME_BUILDINGS, HOME_TEAM, BRAIN_COUNT, BRAIN_GROUPS, NOTES, demoSplit } from './demo-data.js';
 import { initTools, onTool } from './tools-bar.js';
 import { initRouter } from './router.js';
@@ -21,6 +22,7 @@ import { M } from './modules.js';
 import { initBrain, brainRow } from './brain.js';
 import { t as tt, tn as tnn, locale } from './i18n.js';
 import { workflowCardsHtml, workflowAgents, attachWorkflowCards, onWorkflows, runningRuns } from './workflows.js';
+import { memoryHtml, attachMemory } from './floor-memory.js';
 
 export function selectHouseAgent(i) {
   if (HOME_TEAM[homeModule]?.[i]?.chat && hasHomeChat(homeModule)) return void M.home?.openHomeChat(homeModule, { lastSeen: true }); // conversational agent (Trainer, Gardener…): a click in the team or in 3D opens its chat
@@ -47,7 +49,7 @@ export function teamHouseHtml(team) {
 
 // =====================================================================
 const statusTxt = (st) => (['work', 'pending', 'done', 'none', 'delegates'].includes(st) ? tt('app.panel.status.' + st) : undefined);
-export function toast(t) { const el = $('toast'); el.classList.remove('action'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2600); }
+export function toast(t, ms = 2600) { const el = $('toast'); el.classList.remove('action'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), ms); }
 // message with an Open button (2026-11-24): the task runs in the background, the app does not move you anywhere; Open goes to the conversation
 export function toastOpen(t, onClick) {
   const el = $('toast'); el.innerHTML = `${esc(t)} <button class="btn ok" type="button">${tt('app.panel.open')}</button>`; el.classList.add('on', 'action');
@@ -335,8 +337,9 @@ export function refreshTeam() {
   const P = WORLD.floors.get(active.n), pid = isReal() ? floorId(active.n) : null, wf = pid ? workflowAgents(P, pid).byAgent : new Map();
   $('team').innerHTML = (pid ? workflowCardsHtml(pid) : '') + headSections('team', tt('app.panel.team'), P.agents.length) + (PACK.team ? '' : P.agents.map((a) => `
     <div class="member ${a.i === selectedAgent ? 'on' : ''}" data-i="${a.i}" title="${esc(a.role || '')}"><div class="av">${agentIcon(a)}</div>
-      <div class="m">${esc(a.name)}${ACTIVE_STATUS.has(a.status) || wf.has(a.i) ? `<span class="point ${ACTIVE_STATUS.has(a.status) ? a.status : 'work'}"></span>` : ''}</div>${ACTIVE_STATUS.has(a.status) ? `<div class="u">${statusTxt(a.status)}</div>` : wf.has(a.i) ? `<div class="u" title="${esc(wf.get(a.i).map((w) => w.label).join(', '))}">${tt('app.wf.inWorkflow', { n: wf.get(a.i).length })}</div>` : ''}</div>`).join('')) + lastHtml();
+      <div class="m">${esc(a.name)}${ACTIVE_STATUS.has(a.status) || wf.has(a.i) ? `<span class="point ${ACTIVE_STATUS.has(a.status) ? a.status : 'work'}"></span>` : ''}</div>${ACTIVE_STATUS.has(a.status) ? `<div class="u">${statusTxt(a.status)}</div>` : wf.has(a.i) ? `<div class="u" title="${esc(wf.get(a.i).map((w) => w.label).join(', '))}">${tt('app.wf.inWorkflow', { n: wf.get(a.i).length })}</div>` : ''}</div>`).join('')) + (pid && !STANDALONE ? memoryHtml('panel', pid, active, headSections, PACK.memory, refreshTeam) : '') + lastHtml(); // Instructions & memory (floor-memory.js), loaded once per floor entry
   $('team').querySelectorAll('.member[data-i]').forEach((el) => (el.onclick = () => selectAgent(+el.dataset.i)));
+  if (pid) attachMemory($('team'), { place: 'panel', pid, base: '', redraw: refreshTeam, toast });
   attachWorkflowCards($('team'), refreshTeam);
   attachTeamHeads();
   // labels above agents are DOM that is redrawn often: it is touched only when the content changed
@@ -495,6 +498,7 @@ export function initPanel() {
     g.strokeStyle = '#c9c7bf'; g.lineWidth = 1; for (let i = 1; i < pts.length; i++) { g.beginPath(); g.moveTo(pts[i][0], pts[i][1]); g.lineTo(pts[i - 1 - (i % 3)]?.[0] ?? pts[0][0], pts[i - 1 - (i % 3)]?.[1] ?? pts[0][1]); g.stroke(); }
     for (const [x, y, f] of pts) { g.fillStyle = f; g.beginPath(); g.arc(x, y, 2.6, 0, 7); g.fill(); }
   })();
+  document.body.classList.toggle('noBrain', !SOURCE.brain); // no Brain in world.json: no card in the Overview
   $('brainCard').onclick = () => { enterFloor('Second Brain'); }; // 2026-11-24: straight to the floor with activity and orphaned notes
   initConversations(toast); initBrain(); // Brain detail: clicks and loading /api/brain (brain.js)
   $('agSend').onclick = () => {

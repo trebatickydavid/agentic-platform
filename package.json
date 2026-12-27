@@ -1,11 +1,12 @@
 {
   "name": "agentic-platform",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Your projects as a 3D city. A building = a group of projects, a floor = a folder, on each floor a team of Claude Code agents. Runs locally on your Claude subscription.",
   "type": "module",
   "scripts": {
     "start": "node server.js",
     "check": "node tests/check.mjs",
+    "restore": "node scripts/restore.mjs",
     "update": "node setup/update.mjs"
   },
   "engines": {

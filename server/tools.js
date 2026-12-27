@@ -5,6 +5,7 @@
 // The id is a short lowercase name: 'plugin:playwright:playwright' / mcp__plugin_playwright_playwright__x → 'playwright',
 // 'claude.ai Google Calendar' / mcp__claude_ai_Google_Calendar__x → 'google-calendar'.
 
+import os from 'node:os';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,7 +54,7 @@ export function loadTools() {
   if (runningLoading) return runningLoading;
   const t0 = Date.now();
   runningLoading = new Promise((resolve) => {
-    execFile(setting.bin, ['mcp', 'list'], { env: setting.env, timeout: 90000, cwd: process.env.HOME, maxBuffer: 2e6 }, (err, stdout) => {
+    execFile(setting.bin, ['mcp', 'list'], { env: setting.env, timeout: 90000, cwd: os.homedir(), maxBuffer: 2e6 }, (err, stdout) => {
       const list = parseMcpList(stdout || '');
       if (list.length || !err) { STATUS = list; WHEN = Date.now(); }
       else console.warn('claude mcp list:', err.message);

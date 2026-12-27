@@ -6,25 +6,29 @@
 import { withKey } from './lock.js';
 import { t as T, tn as TN, locale, language } from './i18n.js';
 import { active, homeModule, houseTab, focusConv, setState, workroom, DISTRICT } from './state.js';
-import { $, esc, ago, STANDALONE } from './utils.js';
+import { $, esc, ago, STANDALONE, idleText } from './utils.js';
 import { WORLD } from './world.js';
 import { SOURCE } from './source.js';
 import { HOME_BUILDINGS, HOME_CHAT_EXAMPLES, HOME_TEAM } from './demo-data.js';
 import { runningInBackground, threadNumber, agentIndex, card, CONV_STORE, loadConv, loadFloor, loadCommands, send as apiSend, sendImmediately, permission, isReal, cancelFromQueue, messageApp, messageNewSession, messageConv, stop as apiStop } from './api.js';
 import './lightbox.js';
+import { attachRuns, runAction, RUN_SELECTOR } from './run-block.js'; // ▶ Run at a bash block: output box under the block (2026-12-06)
 import { attachVisuals, visualBlock, park } from './visual.js'; // ```visual and ```video as a window in the message
-import { stepPath, initFile, clickFile, markFiles } from './file-view.js'; // file preview: links to paths, panel next to the chat
+import { stepPath, initFile, clickFile, markFiles, fileOutside } from './file-view.js'; // file preview: links to paths, panel next to the chat
+import { worktreeBar, initWorktree } from './worktree.js'; // own working copy (git worktree) of a parallel conversation: Merge / Discard (2026-12-04)
+import { changesButton, changesFollow, initChanges } from './changes.js'; // Changes: diff review of the conversation folder with line comments (2026-12-03)
 import { initEditor, setEditor, editorText, textField, clearEditor, refitEditor } from './editor.js';
 import { openQuickReplies } from './quick-replies.js';
 import { ico, agentIcon } from './icons.js';
 import { openUsage } from './usage-window.js'; // Usage limit window: which session used how much (click on the limits ring)
 import { fileIcon } from './file-type.js'; // attachment icon by extension
+import { fileLogo } from './file-logos.js'; // monochrome file-type logo in the @file menu
 import { dispatchCardHtml, dispatchCardClick, dispatchCardClose, isDispatch, loadReady, openDispatch, readyCount } from './dispatch.js'; // Dispatch: task card in the chat and the Ready panel
 import { M } from './modules.js';
 import { demoChatAction, demoChatSend, demoChatAnswer } from './demo-chat.js'; // demo conversation (Workroom promo, only in the demo)
 import { brainSectionsHtml } from './brain.js'; // Brain detail: Today in the brain and Orphaned notes
 
-const CONV = { delegChoice: new Map(), alert: null, alertMode: null, rename: null, renameText: '', upMe: null, selectMode: false, selected: new Set(), confirm: null, choice: new Map(), where: new Map(), open: null, recipient: 'lead', tab: 'conv', draw: '', openSteps: new Set(), edit: new Map(), appText: new Map(), questions: new Map(), reason: new Set(), mic: 'none', micStart: 0, rec: null, allOld: false, childrenOpen: new Set(), pasted: true, scrollTop: 0, renderT: null, last: '', image: [], attachment: [], imagePreparing: 0, draft: null };
+const CONV = { delegChoice: new Map(), alert: null, alertMode: null, rename: null, renameText: '', upMe: null, rewind: null, selectMode: false, selected: new Set(), confirm: null, choice: new Map(), where: new Map(), open: null, recipient: 'lead', tab: 'conv', draw: '', openSteps: new Set(), edit: new Map(), appText: new Map(), questions: new Map(), reason: new Set(), mic: 'none', micStart: 0, rec: null, live: null, allOld: false, childrenOpen: new Set(), pasted: true, scrollTop: 0, renderT: null, last: '', image: [], attachment: [], imagePreparing: 0, draft: null };
 export const convState = CONV;
 const RUNNING = ['running', 'pending'];
 // usage (2026-11-11): estimated % of the 5-hour limit from the server (usage.js), only format and color here
@@ -112,7 +116,8 @@ function oneCommand(code) {
 function blockCode(code, language, closed) {
   if (/^(vizual|video)$/i.test(language)) return visualBlock(code, language, closed);
   const j = HL_LANG[language.toLowerCase()], start = j === 'bash' && closed ? oneCommand(code) : '';
-  return `<div class="mdCode${language ? '' : ' output'}"><div class="mdCodeH"><span>${esc(language)}</span><span>${start ? `<button type="button" class="mdCopy" data-start="${esc(start)}" title="${T('app.conv.startTitle')}">${ico('play')} ${T('app.conv.terminal')}</button>` : ''}<button type="button" class="mdCopy" data-copy>${T('app.conv.copy')}</button></span></div>`
+  // ▶ Run (2026-12-06, run-block.js): runs on the server, the output under the block; "in Terminal" = the original iTerm (typed in, Enter by you)
+  return `<div class="mdCode${language ? '' : ' output'}"${start ? ` data-runcmd="${esc(start)}"` : ''}><div class="mdCodeH"><span>${esc(language)}</span><span>${start ? `<button type="button" class="mdCopy mdRun" data-run title="${T('app.conv.runTitle')}">${ico('play')} ${T('app.conv.run')}</button><button type="button" class="mdCopy" data-start="${esc(start)}" title="${T('app.conv.startTitle')}">${T('app.conv.inTerminal')}</button>` : ''}<button type="button" class="mdCopy" data-copy>${T('app.conv.copy')}</button></span></div>`
     + `<pre class="mdPre">${j && closed ? highlight(code, j) : esc(code)}</pre></div>`;
 }
 function selectCode(s, save) {
@@ -133,6 +138,7 @@ const inl = (x) => x.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^\w*]
 const ROW_TAB = /^\s*\|.*\|\s*$/, SEPARATE_TAB = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 // ja = my message: a plain line keeps its indentation and multiple spaces in a row (HTML would collapse them), tab = 4 spaces
 const spaces = (x) => x.replace(/\t/g, '    ').replace(/^ +| {2,}/g, (m) => '\u00a0'.repeat(m.length));
+const decodeSafe = (u) => { try { return decodeURIComponent(u); } catch { return u; } };
 export function md(t, user = false) {
   const hold = [], blocks = new Set();
   const save = (html, block = false) => { const i = hold.push(html) - 1; if (block) blocks.add(i); return `\u0000${i}\u0000`; };
@@ -140,6 +146,11 @@ export function md(t, user = false) {
   // 1. code (nothing is rendered inside), 2. formulas, only then escape and lines
   s = selectCode(s, save);
   s = s.replace(/`([^`\n]+)`/g, (_, c) => save(`<code>${esc(c)}</code>`));
+  // links (2026-12-07): [text](https://…) opens a new tab, [text](path) is a file link (click = preview); a bare ~/… or /Users/… path
+  // with an extension becomes `code`, so markFiles (file-view.js) verifies it and makes a link from it, as in the Claude app
+  s = s.replace(/\[([^\]\n]+)\]\(<?([^)\s>]+)>?\)/g, (m, x, u) => (/^https?:\/\//i.test(u) ? save(`<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(x)}</a>`)
+    : /^(?:~|\.{0,2})?\/|^[\w.-]+\.[a-z0-9]{1,8}$/i.test(u) && !/^[a-z][a-z0-9+.-]*:/i.test(u) ? save(`<span class="fileLink" data-file="${esc(decodeSafe(u.replace(/^file:\/\//, '')))}">${esc(x)}</span>`) : m));
+  if (!user) s = s.replace(/(^|[\s(„"'])((?:~|\/Users|\/tmp|\/Volumes)\/[^\s`"'<>()\[\]]*?\.[\p{L}\w]{1,8})(?=[\s.,;:!?)"“”']|$)/gmu, (_, a, c) => a + save(`<code>${esc(c)}</code>`));
   s = s.replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g, (_, a, b) => '\n' + save(tex((a ?? b).trim(), true), true) + '\n');
   s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, a) => save(tex(a.trim(), false)));
   s = s.replace(/(^|[^\\$\w])\$(?![\s$])([^$\n]+?)(?<![\s\\])\$(?![\w$])/g, (_, ago, a) => ago + save(tex(a, false)));
@@ -254,7 +265,7 @@ function saveDraft() {
 }
 function loadDraft() {
   CONV.draft = keyConcept(); const c = drafts().get(CONV.draft);
-  setEditor(c?.text || ''); CONV.image = c?.image || []; CONV.attachment = c?.attachment || []; height(); drawImage();
+  setEditor(c?.text || '', true); CONV.image = c?.image || []; CONV.attachment = c?.attachment || []; height(); drawImage();
 }
 // for the app's auto-reload (control-center.js): the open conversation and whether anything being written cannot be saved (dictation, attachments)
 export const convStateRefresh = () => ({ open: CONV.open, mic: CONV.mic, attachments: CONV.image.length + CONV.attachment.length + CONV.imagePreparing });
@@ -299,6 +310,9 @@ function row(v, P, vs, children = true) {
   return `<div class="convR ${NOW.includes(v.status) ? 'now' : ''} ${select ? 'select' : ''}" ${click} title="${esc(tip)}">${chk}
     <div class="tx"><b>${v.status === 'running' || v.status === 'pending' ? `<i class="point ${statusPoint(v)}"></i>` : ''}<span class="tt">${esc(v.title)}</span>${v.pinned ? `<span class="convPin" title="${T('app.conv.pinnedOne')}">${ico('pin')}</span>` : ''}${a.lead ? '' : `<span class="convWho">${nameC(v, a)}</span>`}</b>${under}</div><span class="convEnd">${symbol || `<span class="convTime">${esc(timeShort(v.changed))}</span>`}${select ? '' : menuBtn(v.id)}</span></div>`;
 }
+// Onboarding (2026-12-03): 3 first tasks for a floor without conversations in the app (texts from docs/USAGE.md "Your first 10 minutes").
+// A click only types the task into the field (data-example), you send it yourself. Cost: DOM only, drawn with the list.
+const firstExamples = () => `<div class="convFirstH">${T('app.conv.firstAbove')}</div><div class="convExamples">${[1, 2, 3].map((i) => { const t = T(`app.conv.first${i}`); return `<button class="convExample" data-example="${esc(t)}">${esc(t)}</button>`; }).join('')}</div><p class="convFirstP">${T('app.conv.firstNote')}</p>`;
 function listHtml(n, P) {
   const pid = P.def.id, info = CONV_STORE.floors.get(pid), vs = convFloor(pid), old = info?.old || [];
   if (CONV.who && !P.agents.some((a) => a.k === CONV.who)) CONV.who = null;
@@ -323,7 +337,7 @@ function listHtml(n, P) {
   }
   if (!P.dk && !vs.length && !old.length && P.agents.length === 1) return h + `<div class="convNew"><div class="mono">${T('app.conv.newFloor')} · ${esc(info?.path || P.def.path || '')}</div><b>${T('app.conv.newAbove')}</b>
     <p>${T('app.conv.newText')}</p>
-    <button class="btn p" data-begin="1">${T('app.conv.newStart')}</button></div>`;
+    <button class="btn p" data-begin="1">${T('app.conv.newStart')}</button>${firstExamples()}</div>`;
   const newer = (x, y) => (y.changed || 0) - (x.changed || 0);
   const mineWho = (v) => !CONV.who || v.agent === CONV.who;
   const now = vs.filter((v) => NOW.includes(v.status) && mineWho(v)).sort((x, y) => NOW.indexOf(x.status) - NOW.indexOf(y.status) || newer(x, y)); // waiting for approval, your answer, running
@@ -333,7 +347,8 @@ function listHtml(n, P) {
   if (bgSet) h += `<div class="convBg"><div class="convBgH">${ico('wheel')} ${TN('app.conv.inBackground', bg.length)}</div>${bg.map((v) => { const z = agentFor(P, v.agent); return `<div class="convBgR" data-v="${esc(v.id)}" title="${T('app.conv.openThread')}">${agentIcon(z, 'mal')}<b>${nameC(v, z)}</b><span class="tt">${esc(v.title)}</span><span class="convBgTime" data-from="${v.created || 0}">${v.created ? duration(Date.now() - v.created) : ''}</span></div>`; }).join('')}</div>`;
   h += now.filter((v) => !bgSet?.has(v)).map((v) => row(v, P, vs, false)).join('');
   const items = vs.filter((v) => (CONV.who ? v.agent === CONV.who : !v.parent) && !now.includes(v)).sort((x, y) => (y.pinned || 0) - (x.pinned || 0) || newer(x, y)); // pinned at the top (most recently pinned first)
-  if (!items.length) h += `<div class="convEmpty">${who.lead ? (old.length ? T('app.conv.yetOld') : T('app.conv.yetNone')) : T('app.conv.yetTeammate')}</div>`;
+  if (!items.length && !vs.length && info?.loaded && !isDispatch(pid) && who.lead) h += `<div class="convNew convNewFirst">${firstExamples()}</div>`; // onboarding (2026-12-03): a floor without app conversations offers a first task
+  else if (!items.length) h += `<div class="convEmpty">${who.lead ? (old.length ? T('app.conv.yetOld') : T('app.conv.yetNone')) : T('app.conv.yetTeammate')}</div>`;
   h += items.map((v) => row(v, P, vs)).join('');
   if (old.length && (!CONV.who || who.lead)) {
     const open = CONV.oldOpen ?? (!vs.length || CONV.selectMode);
@@ -349,19 +364,73 @@ function listHtml(n, P) {
 // editing a sent message (2026-11-16, as in claude.ai): textarea instead of a bubble, Esc cancels, ⌘↵ saves and sends.
 // The server (editMessage) returns the session to before this message, everything after it disappears and the agent answers the new text.
 const editMeHtml = (s, u) => `<div class="msg user edit">${imagesHtml(s.images)}${attachmentsHtml(s.attachments)}<textarea class="meEdit" data-upjat="${s.i}" rows="1" spellcheck="false" placeholder="${T('app.conv.messageText')}">${esc(u.text)}</textarea>
-  <div class="meEditFooter"><span class="note">${RUNNING.includes(CONV_STORE.conv.get(u.id)?.status) ? T('app.conv.agentStops') + ' ' : ''}${T('app.conv.changesNotReverted')}${s.images?.length || s.attachments?.length ? ' ' + T('app.conv.attachmentsRemain') : ''}</span><button type="button" class="btn" data-upjazrus="1">${T('app.conv.cancel')}</button><button type="button" class="btn p" data-upjaok="1" title="⌘↵">${T('app.conv.saveSend')}</button></div></div>`;
+  <div class="meEditFooter"><span class="note">${RUNNING.includes(CONV_STORE.conv.get(u.id)?.status) ? T('app.conv.agentStops') + ' ' + T('app.conv.changesNotReverted') : T('app.conv.filesShownFirst')}${s.images?.length || s.attachments?.length ? ' ' + T('app.conv.attachmentsRemain') : ''}</span><button type="button" class="btn" data-upjazrus="1">${T('app.conv.cancel')}</button><button type="button" class="btn p" data-upjaok="1" title="⌘↵">${T('app.conv.saveSend')}</button></div></div>${rewindCardHtml(u.id, s.i)}`;
 const ICO_COPY = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V3.6c0-.9-.7-1.6-1.6-1.6H3.6C2.7 2 2 2.7 2 3.6v5.3c0 .9.7 1.6 1.6 1.6h1.9"/></svg>';
 const ICO_EDIT = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><path d="M10.8 2.7l2.5 2.5L5.8 12.7 2.6 13.4l.7-3.2z"/><path d="M9.4 4.1l2.5 2.5"/></svg>';
 const ICO_OK = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3L13 4.8"/></svg>';
+const ICO_REWIND = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 6.2A5.2 5.2 0 1 1 2.9 9.6"/><path d="M2.6 2.9v3.5h3.5"/></svg>';
+// Rewind (2026-12-03), like /rewind in Claude Code: "Rewind here" under your message and saving an edit first ask the server what a rewind
+// would change (rewind-preview = dryRun of file checkpoints). The card lists the files, confirm is black (.btn.ok), cancel white (.btn.no).
+// "Rewind here" trims the thread to before the message and puts its text back into the field; with an edit the files go back before sending.
+// Not while a turn runs (the server answers 409). State in CONV.rewind: { id, i, mode: 'here' | 'edit', preview, sending }.
+function rewindCardHtml(id, i) {
+  const r = CONV.rewind; if (!r || r.id !== id || r.i !== i) return '';
+  const p = r.preview, edit = r.mode === 'edit';
+  const head = `<div class="rwHead">${ICO_REWIND}<b>${edit ? T('app.conv.rewindEditTitle') : T('app.conv.rewindTitle')}</b></div>`;
+  if (!p) return `<div class="card rewindCard">${head}<div class="note"><b>${T('app.conv.rewindChecking')}</b></div><div class="btns"><button type="button" class="btn no" data-rwno="1">${T('app.conv.cancel')}</button></div></div>`;
+  const files = p.canRewind && p.files?.length > 0;
+  const body = files
+    ? `<div class="mono">${T('app.conv.rewindFiles', { n: p.files.length + (p.more || 0), ins: p.insertions || 0, del: p.deletions || 0 })}</div><div class="rewindFiles">${p.files.map((f) => `<span>${esc(f)}</span>`).join('')}${p.more ? `<span class="more">${T('app.conv.aMore', { n: p.more })}</span>` : ''}</div>`
+    : `<div class="note">${p.failed ? esc(p.error || '') : p.canRewind ? T('app.conv.rewindNoFiles') : esc(p.error || '') + ' ' + T('app.conv.rewindConvOnly')}</div>`;
+  const note = `<div class="note">${edit ? '' : T('app.conv.rewindHereNote') + ' '}${T('app.conv.rewindBash')}</div>`;
+  const busy = r.sending ? 'disabled' : '';
+  const btns = edit
+    ? `<button type="button" class="btn ok" data-rwok="1" ${busy}>${T('app.conv.rewindEditBoth')}</button><button type="button" class="btn" data-rwkeep="1" ${busy}>${T('app.conv.rewindEditKeep')}</button><button type="button" class="btn no" data-rwno="1">${T('app.conv.cancel')}</button>`
+    : `${p.failed ? '' : `<button type="button" class="btn ok" data-rwok="1" ${busy}>${files ? T('app.conv.rewindBoth') : T('app.conv.rewindConv')}</button>`}<button type="button" class="btn no" data-rwno="1">${T('app.conv.cancel')}</button>`;
+  return `<div class="card rewindCard">${head}${body}${note}<div class="btns">${btns}</div></div>`;
+}
+async function rewindPreviewFor(id, i, mode) { // null = cancelled meanwhile
+  CONV.rewind = { id, i, mode }; renderConv(true);
+  let p; try { p = await messageConv('rewind-preview', { id, i }); } catch (e) { p = { canRewind: false, files: [], error: e.message, failed: true }; }
+  if (CONV.rewind?.id !== id || CONV.rewind?.i !== i) return null;
+  CONV.rewind = { id, i, mode, preview: p }; return p;
+}
+async function rewindAsk(i) {
+  const id = CONV.open; if (!id) return;
+  if (RUNNING.includes(CONV_STORE.conv.get(id)?.status)) return toastK(T('app.conv.rewindStopFirst'));
+  if (await rewindPreviewFor(id, i, 'here')) renderConv(true);
+}
+function rewindCancel() { const r = CONV.rewind; CONV.rewind = null; if (r?.mode === 'edit' && CONV.upMe) CONV.upMe.sends = false; renderConv(true); }
+async function rewindGo(keep) {
+  const r = CONV.rewind; if (!r?.preview || r.sending) return;
+  if (r.mode === 'edit') return saveEdit(keep ? 'keep' : 'files');
+  r.sending = true; renderConv(true);
+  try {
+    const d = await messageConv('rewind', { id: r.id, i: r.i, files: !!(r.preview.canRewind && r.preview.files?.length) });
+    CONV.rewind = null;
+    if (d.text && CONV.open === r.id) { const t = editorText().trim(); setEditor(t ? `${d.text}\n\n${t}` : d.text); height(); setTimeout(() => $('agText')?.focus(), 0); }
+    toastK(d.skipped ? T('app.conv.rewindSkipped', { n: d.skipped }) : T('app.conv.rewindDone'));
+  } catch (e) { r.sending = false; toastK(T('app.conv.rewindFailed', { error: e.message })); }
+  renderConv(true);
+}
 function heightEdits(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 420) + 'px'; }
 function cancelEdit() { CONV.upMe = null; renderConv(true); }
-async function saveEdit() {
-  const u = CONV.upMe; if (!u || u.sends) return;
+async function saveEdit(choice) { // choice: undefined = first ⌘↵, 'files' = rewind files too (card), 'keep' = keep files
+  const u = CONV.upMe; if (!u || (u.sends && !choice)) return;
   const text = u.text.trim(), s = CONV_STORE.messages.get(u.id)?.[u.i];
   if (!text && !s?.images?.length && !s?.attachments?.length) return toastK(T('app.conv.messageBlank'));
+  if (!choice && !RUNNING.includes(CONV_STORE.conv.get(u.id)?.status)) { // while running the server stops the agent and files stay (note in the footer)
+    u.sends = true;
+    const p = await rewindPreviewFor(u.id, u.i, 'edit');
+    if (!p || CONV.upMe !== u) return;
+    if (p.canRewind && p.files?.length) return renderConv(true); // the card under the edit box decides
+    CONV.rewind = null;
+  }
+  const files = choice === 'files';
+  if (CONV.rewind) CONV.rewind.sending = true;
   u.sends = true; CONV.pasted = true; renderConv(true);
-  try { await messageConv('edit', { id: u.id, i: u.i, text }); if (CONV.upMe === u) CONV.upMe = null; }
-  catch (e) { u.sends = false; toastK(T('app.conv.editFailed', { error: e.message })); }
+  try { await messageConv('edit', { id: u.id, i: u.i, text, files }); if (CONV.upMe === u) CONV.upMe = null; CONV.rewind = null; }
+  catch (e) { u.sends = false; CONV.rewind = null; toastK(T('app.conv.editFailed', { error: e.message })); }
   renderConv(true);
 }
 // work plan (2026-11-16) as in the Claude app: the last "Task list" card is pinned to the bottom above the field while the agent runs
@@ -369,12 +438,61 @@ async function saveEdit() {
 function messagesWithPlan(v, sp, P) {
   let li = -1; for (let i = sp.length - 1; i >= 0; i--) if (sp[i]?.type === 'todo') { li = i; break; }
   const paste = li >= 0 && !sp.slice(li + 1).some((s) => s?.type === 'user') && (RUNNING.includes(v.status) || sp[li].items.some((p) => p.s !== 'done')); // a plan from an older turn is not
-  return sp.map((s, i) => (paste && i === li ? '' : message(v, s, P))).join('') + (paste ? message(v, sp[li], P).replace('class="convTodo"', 'class="convTodo paste"') : '') + quickRepliesHtml(v, sp);
+  const files = filesCards(v, sp);
+  return sp.map((s, i) => (paste && i === li ? '' : closable(v, s, P)) + (files.get(i) || '')).join('') + (paste ? message(v, sp[li], P).replace('class="convTodo"', 'class="convTodo paste"') : '') + quickRepliesHtml(v, sp);
+}
+// Files of a turn (2026-12-07, like the Claude app): every file the agent wrote (Write/Edit) or showed (show_file, also a Word made by a script)
+// becomes a row under the last reply of the turn. Click = preview next to the chat, Finder / Open as separate buttons (data-fx, own prefix).
+const FILE_WRITE = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const homeShort = (p) => String(p).replace(/^\/Users\/[^/]+(?=\/|$)/, '~');
+function filesCards(v, sp) {
+  const out = new Map(); let files = [], lastA = -1;
+  const flush = () => {
+    if (files.length && lastA >= 0) out.set(lastA, `<div class="convFiles">${files.map((f) => { const parts = f.split('/'), nm = parts.pop() || f; return `<div class="cfRow"><span class="cfMain" data-file="${esc(f)}" title="${T('app.conv.filePreview')}">${fileIcon(nm)}<span class="cfTx"><b>${esc(nm)}</b><i>${esc(homeShort(parts.join('/')))}</i></span></span><button type="button" class="cfBtn" data-fx="finder" data-fp="${esc(f)}" title="${T('app.file.finderTitle')}">Finder</button><button type="button" class="cfBtn" data-fx="app" data-fp="${esc(f)}" title="${T('app.file.appTitle')}">${T('app.file.open')}</button></div>`; }).join('')}</div>`);
+    files = []; lastA = -1;
+  };
+  sp.forEach((s, i) => {
+    if (s?.type === 'user') flush();
+    else if (s?.type === 'assistant') lastA = i;
+    else if (s?.type === 'steps') for (const k of s.steps || []) if (k.f && (k.sh || (FILE_WRITE.has(k.n) && !k.error)) && !files.includes(k.f)) files.push(k.f);
+  });
+  if (!RUNNING.includes(v.status)) flush();
+  return out;
+}
+// Closable cards (2026-12-03): every unresolved card (approval, restart, memory, team, delegation, question, app, new session, cap, Dispatcher)
+// has an × in the corner. × collapses it to one gray line (click = expand again), remembered in localStorage per conversation and card.
+// When the agent is waiting on the card right now, × also presses its decline button, so nothing is left hanging.
+const CLOSED_KEY = 'city-closed-cards';
+const closedCards = (() => { try { return new Set(JSON.parse(localStorage.getItem(CLOSED_KEY) || '[]')); } catch { return new Set(); } })();
+function saveClosed() { try { localStorage.setItem(CLOSED_KEY, JSON.stringify([...closedCards].slice(-300))); } catch {} }
+function cardOpen(s) {
+  if (!s?.id) return false;
+  if (s.type === 'approve') return !s.resolved;
+  if (s.type === 'hire') return !s.cancelled && s.candidates.some((c) => c.status === 'proposed');
+  return ['cap', 'delegProposal', 'delegGroup', 'memory', 'questions', 'app', 'newSession', 'dispatchTasks'].includes(s.type) && s.status === 'proposed';
+}
+function cardLabel(s) {
+  const t = s.type === 'hire' ? T('app.conv.proposalTeam', { n: TN('app.conv.teammates', s.candidates.length) }) : s.type === 'delegGroup' ? TN('app.conv.tasks', s.tasks.length)
+    : s.what || s.title || s.questions?.[0]?.question || s.text || s.reason || s.type;
+  const x = String(t).replace(/\s+/g, ' ').trim(); return x.length > 90 ? x.slice(0, 89) + '…' : x;
+}
+function closable(v, s, P) {
+  const html = message(v, s, P);
+  if (!html || !cardOpen(s)) return html;
+  const kl = `${v.id}:${s.id}`;
+  if (closedCards.has(kl)) return `<button type="button" class="cardClosed" data-cardopen="${esc(kl)}" title="${T('app.conv.cardShow')}">${ico('x')}<span>${esc(cardLabel(s))}</span><i>${T('app.conv.cardClosed')}</i></button>`;
+  return `<div class="cardWrap">${html}<button type="button" class="cardX" data-cardx="${esc(kl)}" title="${T('app.conv.cardClose')}" aria-label="${T('app.conv.cardClose')}">${ico('x')}</button></div>`;
+}
+function closeCard(t, kl) {
+  const v = CONV_STORE.conv.get(kl.slice(0, kl.lastIndexOf(':')));
+  if (v?.status === 'pending') t.closest('.cardWrap')?.querySelector('.btn.no')?.click(); // the agent waits on it: decline, so the turn goes on
+  closedCards.add(kl); saveClosed(); renderConv(true);
 }
 // Quick replies (quick_replies, 2026-12-01): small buttons under the last message of a finished turn; gone once the user sends anything (quick-replies.js)
 function quickRepliesHtml(v, sp) {
   const s = openQuickReplies(v, sp, RUNNING); if (!s) return '';
-  return `<div class="convReplies">${s.replies.map((r, j) => `<button type="button" class="btn ${j ? 'no' : 'ok'}" data-reply="${esc(s.id)}" data-j="${j}" title="${esc(r.text)}">${esc(r.label)}</button>`).join('')}</div>`;
+  const kl = `${v.id}:${s.id}`; if (closedCards.has(kl)) return ''; // closed with the cross (2026-12-03): gone for good, no placeholder
+  return `<div class="convReplies">${s.replies.map((r, j) => `<button type="button" class="btn ${j ? 'no' : 'ok'}" data-reply="${esc(s.id)}" data-j="${j}" title="${esc(r.text)}">${esc(r.label)}</button>`).join('')}<button type="button" class="repliesX" data-repliesx="${esc(kl)}" title="${T('app.conv.repliesClose')}" aria-label="${T('app.conv.repliesClose')}">${ico('x')}</button></div>`;
 }
 // v19: summary of a turn's steps in one line: "Wrote `file`", "Wrote 2 files, ran `npm test`" (by tool, max. 3 groups)
 // [verb key, thing key, mode]; the texts are in i18n (app.konv.sl.*, app.konv.vec.*)
@@ -402,12 +520,13 @@ function message(v, s, P) {
   switch (s.type) {
     case 'user': {
       const u = CONV.upMe;
-      if (u && u.id === v.id && u.i === s.i && u.original === (s.text || '') && !u.sends) return editMeHtml(s, u);
+      if (u && u.id === v.id && u.i === s.i && u.original === (s.text || '') && (!u.sends || CONV.rewind?.mode === 'edit')) return editMeHtml(s, u);
       const edit = s.i != null && !s.fromLead && !v.parent && !String(v.id).startsWith('s:'); // editing: only the main conversation; while running, the server stops the agent first (2026-11-18)
       // 2026-11-18: copy and edit as two icons under the bubble (as in claude.ai), visible on hover
       const actions = (s.text && s.i != null ? `<button type="button" class="meIco" data-kopja="${s.i}" title="${T('app.conv.copyText')}" aria-label="${T('app.conv.copyAria')}">${ICO_COPY}</button>` : '')
-        + (edit ? `<button type="button" class="meIco" data-upja="${s.i}" title="${T('app.conv.editText')}${RUNNING.includes(v.status) ? ' ' + T('app.conv.editStop') : ''}" aria-label="${T('app.conv.editAria')}">${ICO_EDIT}</button>` : '');
-      return `<div class="meBlock"><div class="msg user ${s.fromLead ? 'redirect' : ''}">${s.fromLead ? '<span class="od">' + ico('compass') + ' ' + T('app.conv.fromLead') + '</span>' : ''}${imagesHtml(s.images)}${attachmentsHtml(s.attachments)}${md(s.text, true)}</div><div class="meActions">${s.time ? `<span class="convTime">${esc(s.time)}</span>` : ''}${actions}</div></div>`;
+        + (edit ? `<button type="button" class="meIco" data-upja="${s.i}" title="${T('app.conv.editText')}${RUNNING.includes(v.status) ? ' ' + T('app.conv.editStop') : ''}" aria-label="${T('app.conv.editAria')}">${ICO_EDIT}</button>` : '')
+        + (edit ? `<button type="button" class="meIco" data-spat="${s.i}" ${RUNNING.includes(v.status) ? 'disabled' : ''} title="${RUNNING.includes(v.status) ? T('app.conv.rewindStopFirst') : T('app.conv.rewindHere')}" aria-label="${T('app.conv.rewindHere')}">${ICO_REWIND}</button>` : '');
+      return `<div class="meBlock"><div class="msg user ${s.fromLead ? 'redirect' : ''}">${s.fromLead ? '<span class="od">' + ico('compass') + ' ' + T('app.conv.fromLead') + '</span>' : ''}${imagesHtml(s.images)}${attachmentsHtml(s.attachments)}${md(s.text, true)}</div><div class="meActions">${s.time ? `<span class="convTime">${esc(s.time)}</span>` : ''}${actions}</div>${rewindCardHtml(v.id, s.i)}</div>`;
     }
     case 'assistant': return `<div class="msg assistant ${s.command ? 'command' : ''}" data-i="${s.i}">${md(s.text)}${s.writing ? '<span class="cursor"></span>' : ''}</div>`;
     case 'info': return !s.error && /^nová session ·/.test(s.text) ? '' : `<div class="chip ${s.error ? 'error' : ''}">${esc(s.text)}</div>`; // "new session · path" is only in the header's ⋯ (v19)
@@ -482,9 +601,9 @@ function message(v, s, P) {
         <div class="note">${s.cancelled ? T('app.conv.cardExpired') : T('app.conv.saveLike')}</div></div>`;
     }
     case 'memory': { const position = s.target === 'notes', dest = s.path || 'CLAUDE.md';
-      const isOn = s.source === 'scribe'; // Scribe after a turn (scribe.js): a proposal by the server after the turn ends, not by the agent
-      return `<div class="convMemory ${s.status}"><div class="mono">${isOn ? ico('notebook') + ' ' + T('app.conv.memoryIsOn') : position ? ico('notebook') + ' ' + T('app.conv.memoryPosition') : ico('brain') + ' ' + T('app.conv.memoryRule')}</div>
-        <div class="convTarget">→ <code>${esc(dest)}</code>${s.fresh && s.status === 'proposed' ? ' <span class="convSymbol ans">' + T('app.conv.newFile') + '</span>' : ''}${position ? ' <span class="note">' + T('app.conv.withDate') + '</span>' : ''}</div><p>${esc(s.text)}</p>${isOn && s.reason && s.status === 'proposed' ? `<div class="note">${esc(s.reason)}</div>` : ''}
+      const isOn = s.source === 'scribe', fromMem = s.source === 'memory'; // Scribe after a turn (scribe.js): a proposal by the server after the turn ends, not by the agent; fromMem = promoted from the floor memory (floor-memory.js)
+      return `<div class="convMemory ${s.status}${fromMem ? ' fromMemory' : ''}"><div class="mono">${isOn ? ico('notebook') + ' ' + T('app.conv.memoryIsOn') : position ? ico('notebook') + ' ' + T('app.conv.memoryPosition') : ico('brain') + ' ' + T('app.conv.memoryRule')}</div>
+        <div class="convTarget">→ <code>${esc(dest)}</code>${s.fresh && s.status === 'proposed' ? ' <span class="convSymbol ans">' + T('app.conv.newFile') + '</span>' : ''}${position ? ' <span class="note">' + T('app.conv.withDate') + '</span>' : ''}</div><p>${esc(s.text)}</p>${(isOn || fromMem) && s.reason && s.status === 'proposed' ? `<div class="note">${esc(s.reason)}</div>` : ''}
         ${s.status === 'proposed' ? `<div class="btns"><button class="btn ok" data-memory="${esc(s.id)}" data-r="1">${T('app.conv.complete')}</button><button class="btn no" data-memory="${esc(s.id)}" data-r="0">${T('app.conv.no')}</button></div>` : `<span class="convSymbol">${s.status === 'yes' ? `✓ ${T('app.conv.completedTo', { dest: esc(dest.split('/').pop()) })}` : T('app.conv.unfilled')}</span>`}</div>`; }
     case 'questions': { // AskUserQuestion (2026-11-23): as in the Claude app, options + custom answer; one question with one choice is sent on click
       if (s.status !== 'proposed') return `<div class="convQuestion done">${s.questions.map((q, j) => `<div class="convQuestionH"><span class="mono">${esc(q.headline || T('app.conv.question'))}</span><span>${esc(q.question)}</span><b>${s.status === 'yes' ? '→ ' + esc(s.answers?.[j] || '') : s.status === 'no' ? T('app.conv.skipped') : T('app.conv.cancelled')}</b></div>`).join('')}</div>`;
@@ -554,7 +673,7 @@ function threadHtml(n, P, v) {
   return `<div class="convHead">
     <div class="convR1"><button class="convIco convBackBtn" data-back="${esc(v.parent || '')}" title="${T('app.conv.back', { dest: esc(backDest) })}">←</button>
       <div class="convWhom"><div class="convHeading">${CONV.rename === v.id ? renameField(v.id) : esc(v.title)}</div><div class="convUnder">${autoTitleHtml(sp) || under}</div></div>
-      <span class="convIcons"><span id="convStopwatch">${isLive ? stopwatch(v) : ''}</span>${v.parent ? '' : krouzokHtml(v, sp, kp)}${RUNNING.includes(v.status) ? `<button class="convIco" data-stop="${esc(v.id)}" title="${T('app.conv.stopAgent')}">${ico('stop')}</button>` : ''}<button class="convIco ${focusConv ? 'on' : ''}" data-focus="1" title="${T('app.conv.onWidth')}">${FOCUS_SVG}</button><button class="convMenuBtn" data-menu="${esc(v.id)}" data-hl="1" title="${T('app.conv.headMenu')}">⋯</button></span></div></div>
+      <span class="convIcons"><span id="convStopwatch">${isLive ? stopwatch(v) : ''}</span>${v.parent ? '' : krouzokHtml(v, sp, kp)}${RUNNING.includes(v.status) || v.background?.length ? `<button class="convIco" data-stop="${esc(v.id)}" title="${RUNNING.includes(v.status) ? T('app.conv.stopAgent') : esc(T('app.conv.stopBackground', { what: v.background.join(', ') }))}">${ico('stop')}</button>` : ''}${changesButton(v)}<button class="convIco ${focusConv ? 'on' : ''}" data-focus="1" title="${T('app.conv.onWidth')}">${FOCUS_SVG}</button><button class="convMenuBtn" data-menu="${esc(v.id)}" data-hl="1" title="${T('app.conv.headMenu')}">⋯</button></span></div>${worktreeBar(v)}</div>
     <div class="log convLog">${sp ? messagesWithPlan(v, sp, P) : CONV_STORE.errors.has(v.id) ? `<div class="chip error">${ico('warning')} ${esc(CONV_STORE.errors.get(v.id))}</div><button class="convPlus" data-again="${esc(v.id)}">${T('app.conv.tryAgain')}</button>` : `<div class="empty">${T('app.conv.loadingHist')}</div>`}</div>`;
 }
 const FOCUS_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/></svg>';
@@ -737,8 +856,45 @@ const COMMANDS_CITY = [
   { n: 'clear', alias: ['new', 'reset'], description: T('app.conv.pmClear'), kind: 'city', action: newConvHere },
 ];
 const commandCity = (text) => { const m = /^\/(\S+)\s*$/.exec(text); return m ? COMMANDS_CITY.find((p) => p.n === m[1].toLowerCase() || p.alias?.includes(m[1].toLowerCase())) : null; };
+// @file (2026-12-04): after "@" (at the start or after a space) a menu of files of the conversation folder (GET /api/files/suggest, fuzzy on the path,
+// the file name first). The same menu element and keys as the slash commands; Tab or Enter inserts "@path ", Esc closes. Claude Code understands @path in the prompt itself.
+const AT = { on: false, list: [], course: 0, from: 0, q: '', loading: false, seq: 0, timer: 0 };
+function closeAt() { clearTimeout(AT.timer); AT.seq++; if (!AT.on) return; AT.on = false; $('commandUi').classList.remove('on'); }
+function paintAt() {
+  const base = baseConv();
+  $('commandMenu').innerHTML = `<div class="sk">${T('app.conv.filesFloor')}</div>` + AT.list.map((f, i) => { const k = f.lastIndexOf('/'); return `<div class="po auto atf ${i === AT.course ? 'course' : ''}" data-at="${i}">${fileLogo(f)}<b>${esc(f.slice(k + 1))}</b><span>${esc(k > 0 ? f.slice(0, k) : '')}</span></div>`; }).join('')
+    + (AT.list.length ? '' : `<div class="note">${AT.loading ? T('app.conv.loadingFiles') : base ? T('app.conv.noneFile', { q: esc(AT.q) }) : ''}</div>`);
+  AT.on = true; $('commandUi').classList.add('on');
+  $('commandMenu').querySelector('.po.course')?.scrollIntoView({ block: 'nearest' });
+}
+function refreshAt() {
+  const t = $('agText'), m = /(?:^|\s)@([^\s@]*)$/.exec(t.value.slice(0, t.selectionStart));
+  if (!m || !chatP() || !$('panel').classList.contains('convMode')) { closeAt(); return false; }
+  const q = m[1], base = baseConv();
+  AT.from = t.selectionStart - q.length - 1;
+  if (!AT.on || q !== AT.q) {
+    AT.q = q; AT.course = 0; AT.loading = true; clearTimeout(AT.timer);
+    const seq = ++AT.seq;
+    AT.timer = setTimeout(async () => {
+      let d = null;
+      try { if (base) { const r = await fetch(`/api/files/suggest?base=${encodeURIComponent(base)}&q=${encodeURIComponent(q)}`); d = await r.json(); } } catch { /* the menu stays empty */ }
+      if (seq !== AT.seq) return;
+      AT.loading = false; AT.list = d?.files || []; AT.course = Math.min(AT.course, Math.max(0, AT.list.length - 1)); paintAt();
+    }, 120);
+    if (!AT.on) AT.list = [];
+  }
+  paintAt(); return true;
+}
+function selectAt(i) {
+  const f = AT.list[i], t = $('agText'); if (!f) return;
+  const end = t.selectionStart, ins = (/\s/.test(f) ? `@"${f}"` : `@${f}`) + ' ';
+  closeAt();
+  t.value = t.value.slice(0, AT.from) + ins + t.value.slice(end); height(); t.focus();
+  const pos = AT.from + ins.length; t.setSelectionRange(pos, pos);
+}
 function closeCommands() { PM.len = null; if (!PM.on) return; PM.on = false; $('commandUi').classList.remove('on'); }
 function refreshCommands() {
+  if (AT.on) return;
   const t = $('agText'), ago = t.value.slice(0, t.selectionStart), m = /^\/(\S*)$/.exec(ago);
   if (!m || !chatP() || !$('panel').classList.contains('convMode')) return closeCommands(); // only while typing the first word after "/"
   const pid = chatP().def.id, x = CONV_STORE.commands.get(pid);
@@ -777,11 +933,19 @@ function openSkills() {
 function initCommands() {
   $('skillBtn').onmousedown = (e) => e.preventDefault();
   $('skillBtn').onclick = openSkills;
-  $('agText').addEventListener('input', () => { PM.course = 0; refreshCommands(); });
-  $('agText').addEventListener('click', refreshCommands);
-  $('agText').addEventListener('blur', () => setTimeout(closeCommands, 150));
+  $('agText').addEventListener('input', () => { PM.course = 0; if (refreshAt()) return closeCommands(); refreshCommands(); });
+  $('agText').addEventListener('click', () => { if (refreshAt()) return closeCommands(); refreshCommands(); });
+  $('agText').addEventListener('blur', () => setTimeout(() => { closeCommands(); closeAt(); }, 150));
   // capture on the parent: runs before Enter in panel.js (the field's onkeydown) and before Esc "back"
   $('agEnter').addEventListener('keydown', (e) => {
+    if (AT.on && e.target.id === 'agText') {
+      const n = AT.list.length, stop = () => { e.preventDefault(); e.stopPropagation(); };
+      if (e.key === 'Escape') { stop(); return closeAt(); }
+      if (e.key === 'ArrowDown' && n) { stop(); AT.course = (AT.course + 1) % n; return paintAt(); }
+      if (e.key === 'ArrowUp' && n) { stop(); AT.course = (AT.course - 1 + n) % n; return paintAt(); }
+      if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey)) && n) { stop(); return selectAt(AT.course); }
+      return;
+    }
     if (!PM.on || e.target.id !== 'agText') return;
     const n = PM.pol.length, stop = () => { e.preventDefault(); e.stopPropagation(); };
     if (e.key === 'ArrowDown' && n) { stop(); PM.course = (PM.course + 1) % n; return refreshCommands(); }
@@ -790,7 +954,7 @@ function initCommands() {
     if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && n) { stop(); return selectCommand(PM.course, true); }
     if (e.key === 'Escape') { stop(); return closeCommands(); }
   }, true);
-  $('commandMenu').addEventListener('pointerdown', (e) => { const t = e.target.closest('[data-pr]'); if (!t) return; e.preventDefault(); selectCommand(+t.dataset.pr, true); });
+  $('commandMenu').addEventListener('pointerdown', (e) => { const a = e.target.closest('[data-at]'); if (a && AT.on) { e.preventDefault(); return selectAt(+a.dataset.at); } const t = e.target.closest('[data-pr]'); if (!t) return; e.preventDefault(); selectCommand(+t.dataset.pr, true); });
 }
 
 // Context breakdown (server: detectContext after each turn) as a custom tooltip at the indicator, like /context in the terminal.
@@ -965,6 +1129,7 @@ export function renderConv(force = false) {
   if (!info || (!info.when && !info.loading)) loadFloor(pid, true);
   const v0 = CONV.open != null ? find(pid, CONV.open) : null, v = v0 && (!v0.floor || v0.floor === pid) ? v0 : null; // a conversation from another floor (e.g. after clicking through from a floor to the Home building) does not open here
   if (v0 && !v) CONV.open = null;
+  changesFollow(v ? v.id : null); // the Changes panel belongs to the open conversation
   if (v && !CONV_STORE.messages.has(v.id) && !CONV_STORE.errors.has(v.id)) loadConv(v.id); // e.g. after a server outage
   if (CONV.open != null && !v && CONV_STORE.floors.get(pid)?.when && !CONV_STORE.floors.get(pid)?.loading) CONV.open = null;
   focusWatchdog();
@@ -985,6 +1150,7 @@ export function renderConv(force = false) {
   o.innerHTML = v ? threadHtml(n, P, v) : listHtml(n, P);
   if (P.dk && !v) M.home?.attachChatHead(o); // Home building: back, ↻ and tabs Overview · Chat · Agents (home.js)
   attachVisuals(o);
+  if (v) attachRuns(o, CONV.open);
   o.querySelectorAll('textarea[data-appkat]').forEach(fitCard);
   const ta = CONV.upMe && o.querySelector('.meEdit');
   if (ta) {
@@ -1008,7 +1174,7 @@ function naDelta(e) {
   const o = $('content');
   park(el);
   el.innerHTML = md(s.text) + (s.writing ? '<span class="cursor"></span>' : '');
-  attachVisuals(el);
+  attachVisuals(el); attachRuns(el, e.id);
   if (CONV.pasted) o.scrollTop = o.scrollHeight; else arrowDown();
 }
 // sticking to the bottom: a bit up = detached (text below you keeps being appended, the view stays), fully at the bottom or the ↓ arrow = stuck again
@@ -1049,12 +1215,16 @@ async function action(e) {
   if (!chatP()) return;
   if (!$('panel').classList.contains('convMode')) return;
   if (e.target.closest('.convRename')) return;
-  const t = e.target.closest('[data-dk],[data-disppr],[data-menu],[data-pick],[data-vyberrezim],[data-nadmenu],[data-children],[data-ulozmeno],[data-who],[data-staretog],[data-copy],[data-kopja],[data-upja],[data-upjazrus],[data-upjaok],[data-again],[data-v],[data-create],[data-begin],[data-back],[data-steps],[data-sch],[data-nab],[data-edit],[data-memory],[data-question],[data-otzok],[data-title],[data-app],[data-novas],[data-dn],[data-dnv],[data-ds],[data-dsz],[data-st],[data-term],[data-start],[data-stop],[data-compact],[data-old],[data-window],[data-focus],[data-file],[data-example],[data-reply]');
+  const t = e.target.closest('[data-dk],[data-disppr],[data-menu],[data-pick],[data-vyberrezim],[data-nadmenu],[data-children],[data-ulozmeno],[data-who],[data-staretog],[data-copy],[data-kopja],[data-upja],[data-upjazrus],[data-upjaok],[data-spat],[data-rwok],[data-rwkeep],[data-rwno],[data-again],[data-v],[data-create],[data-begin],[data-back],[data-steps],[data-sch],[data-nab],[data-edit],[data-memory],[data-question],[data-otzok],[data-title],[data-app],[data-novas],[data-dn],[data-dnv],[data-ds],[data-dsz],[data-st],[data-term],[data-start],[data-stop],[data-compact],[data-old],[data-window],[data-focus],[data-file],[data-fx],[data-example],[data-reply],[data-repliesx],[data-cardx],[data-cardopen],' + RUN_SELECTOR);
   if ((!t || !t.dataset.dk) && dispatchCardClose()) renderConv(true); // a click outside closes an open .vyber on the Dispatcher task card
   if (!t || e.button !== 0) return;
   const P = chatP(), d = t.dataset;
   if (d.dk) return dispatchCardClick(t, CONV.open, () => renderConv(true));
+  if (d.fx) return void fileOutside(d.fp, baseConv(), d.fx); // Finder / Open in the Files card under the reply
   if (d.file) return void clickFile(d.file, baseConv(), e.metaKey); // a path in a bubble, chip or step: click = preview, ⌘+click = Obsidian / app
+  if (d.cardx) return closeCard(t, d.cardx);
+  if (d.repliesx) { closedCards.add(d.repliesx); saveClosed(); return renderConv(true); }
+  if (d.cardopen) { closedCards.delete(d.cardopen); saveClosed(); return renderConv(true); }
   if (d.disppr) return openDispatch();
   if (d.example) { const t0 = editorText().trimEnd(); setEditor(t0 ? `${t0} ${d.example}` : d.example); height(); setTimeout(() => $('agText')?.focus(), 0); return; } // an example in an empty Home building: only types it in
   if (d.again) { CONV_STORE.errors.delete(d.again); return void loadConv(d.again); }
@@ -1074,12 +1244,20 @@ async function action(e) {
   if (d.who !== undefined) { CONV.who = d.who || null; CONV.recipient = CONV.who || 'lead'; selectAg(P, CONV.recipient); return renderConv(true); } // filter = who you write the new message to
   if (d.staretog) { CONV.oldOpen = !(CONV.oldOpen ?? !convFloor(P.def.id).length); return renderConv(true); }
   if (d.upja !== undefined) { const s = CONV_STORE.messages.get(CONV.open)?.[+d.upja]; if (s) { CONV.upMe = { id: CONV.open, i: +d.upja, text: s.text || '', original: s.text || '', focus: true }; renderConv(true); } return; }
-  if (d.upjazrus) return cancelEdit();
+  if (d.spat !== undefined) return rewindAsk(+d.spat);
+  if (d.rwok) return rewindGo(false);
+  if (d.rwkeep) return rewindGo(true);
+  if (d.rwno) return rewindCancel();
+  if (d.upjazrus) { CONV.rewind = null; return cancelEdit(); }
   if (d.upjaok) return saveEdit();
   if (d.kopja) { if (await copy(CONV_STORE.messages.get(CONV.open)?.[+d.kopja]?.text || '')) { t.innerHTML = ICO_OK; t.classList.add('ok'); setTimeout(() => { t.innerHTML = ICO_COPY; t.classList.remove('ok'); }, 1500); } else toastK(T('app.conv.copyFailed')); return; }
   if (d.copy !== undefined) { if (await copy(t.closest('.mdCode')?.querySelector('pre')?.textContent || '')) t.textContent = T('app.conv.copied') + ' ✓'; else toastK(T('app.conv.copyFailed')); return; }
   if (d.term) return void startTerminal(d);
-  if (d.start) { // ▶ at a bash block: iTerm in the folder of the open thread (otherwise of the floor), the command is only typed in
+  if (t.matches(RUN_SELECTOR)) { // ▶ Run, Stop, Copy output, Send to agent (run-block.js)
+    const v = CONV.open && CONV_STORE.conv.get(CONV.open), path = v?.cwd || CONV_STORE.floors.get(P.def.id)?.path || P.def.path || '';
+    return void runAction(d, t, { path, toast: toastK, copy, send: (text) => apiSend({ id: CONV.open, text }) });
+  }
+  if (d.start) { // in Terminal at a bash block: iTerm in the folder of the open thread (otherwise of the floor), the command is only typed in
     const v = CONV.open && CONV_STORE.conv.get(CONV.open), path = v?.cwd || CONV_STORE.floors.get(P.def.id)?.path || P.def.path || '';
     try {
       const r = await fetch('/api/terminal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command: d.start, path }) });
@@ -1174,7 +1352,7 @@ async function action(e) {
     return renderConv(true);
   }
   if (d.otzok) { const s = findMessage(d.otzok); if (!s || s.status !== 'proposed') return; return questionSubmit(s, t, d.r === '0'); }
-  if (d.memory) { t.disabled = true; try { await card({ id: d.memory, yes: d.r === '1' }); if (d.r === '1') toastK(T('app.conv.written')); } catch (err) { toastK(err.message); } return; }
+  if (d.memory) { t.disabled = true; try { await card({ id: d.memory, yes: d.r === '1' }); if (d.r === '1') toastK(T('app.conv.written')); if (t.closest('.convMemory.fromMemory')) window.dispatchEvent(new Event('agentic-memory-changed')); } catch (err) { toastK(err.message); } return; } // a rule promoted from a memory: the panel reloads the memory (floor-memory.js)
   if (d.v) return openConv(d.v);
 }
 function questionWrite(el) { // custom answer: for a single-choice question it cancels the selected option (without re-rendering so the cursor is not lost)
@@ -1227,7 +1405,7 @@ export async function send(immediately = false) {
 // bar above the input field for an expensive continuation (cache expired / large context)
 function alertTopbar() {
   const el = $('convAlert'), x = CONV.alert, u = x?.u;
-  const h = !u || x.id !== CONV.open ? '' : `<div class="pol"><span class="tx"><b>${u.kind === 'cache' ? T('app.conv.alertCache', { min: u.minutes }) : T('app.conv.alertContext', { n: Math.round(u.context / 1000) })}</b><span>${u.kind === 'cache'
+  const h = !u || x.id !== CONV.open ? '' : `<div class="pol"><span class="tx"><b>${u.kind === 'cache' ? T('app.conv.alertCache', { min: idleText(u.minutes) }) : T('app.conv.alertContext', { n: Math.round(u.context / 1000) })}</b><span>${u.kind === 'cache'
     ? T('app.conv.alertCache2', { n: Math.round(u.context / 1000), p: fmtP(u.p) })
     : T('app.conv.alertContext2', { p: fmtP(u.p), s: fmtP(u.pMessage) })}</span></span>
     <button class="btn p" data-alert="create" title="${T('app.conv.alertNewTitle')}">${T('app.conv.alertNew')}</button><button class="btn" data-alert="deliberate">${T('app.conv.sendAlsoAnyway')}</button><button class="btn" data-alert="close" title="${T('app.conv.close')}">${ico('x')}</button></div>`;
@@ -1327,37 +1505,83 @@ export function inCodeCursor(el) {
 export function tabInCode(el) { entry(el, '\t'); }
 export function height() { const el = $('agText'); if (!el.offsetParent) { el.style.height = ''; return; } /* hidden panel: scrollHeight is 0, the field would stay at ~half a line; renderConv() measures it again after showing */ const max = /^\s*```/m.test(el.value) ? 320 : 140; el.style.maxHeight = max + 'px'; el.style.height = 'auto'; if (el.value) el.style.height = Math.min(max, el.scrollHeight) + 'px'; } // empty field = one line (scrollHeight would count the wrapped placeholder)
 
-// ---------- dictation: MediaRecorder → /api/transcript (local Whisper) ----------
+// ---------- dictation: live pieces (live-dictation.js) → /api/transcript?polish=0, at the end /api/transcript/polish ----------
 export const MIC_SVG = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
 async function mic() {
-  if (CONV.mic === 'transcribes') return;
-  if (CONV.mic === 'uploading') { CONV.rec?.stop(); return; }
+  if (CONV.mic === 'transcribes' || CONV.mic === 'starting') return;
+  if (CONV.mic === 'uploading') { CONV.live ? stopLive() : CONV.rec?.stop(); return; }
+  CONV.mic = 'starting'; micStatus();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     fetch('/api/transcript/prepare', { method: 'POST' }).catch(() => {}); // the model is loaded during recording
-    const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((x) => MediaRecorder.isTypeSupported?.(x)) || '';
-    const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined), pieces = [];
-    rec.ondataavailable = (e) => e.data.size && pieces.push(e.data);
-    rec.onstop = async () => {
-      stream.getTracks().forEach((t) => t.stop());
-      CONV.mic = 'transcribes'; micStatus();
-      try { const r = await transcribeRecording(new Blob(pieces, { type: rec.mimeType || 'audio/webm' })); insertText(r.text); CONV.last = T('app.conv.transcription', { s: (r.msTranscription / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }) }); }
-      catch (err) { toastK(T('app.conv.transcriptionFailed', { error: err.message })); }
-      CONV.mic = 'none'; micStatus();
-    };
-    CONV.rec = rec; rec.start(); CONV.mic = 'uploading'; CONV.micStart = Date.now(); micStatus();
-  } catch (err) { toastK(T('app.conv.micError', { error: err.name === 'NotAllowedError' ? T('app.conv.micRejected') : err.message })); }
+    if (window.AudioWorkletNode) return await startLive(stream);
+    micRecorder(stream);
+  } catch (err) { CONV.mic = 'none'; CONV.live = null; micStatus(); toastK(T('app.conv.micError', { error: err.name === 'NotAllowedError' ? T('app.conv.micRejected') : err.message })); }
 }
-export async function transcribeRecording(blob) {
-  const r = await fetch('/api/transcript', { method: 'POST', headers: { 'Content-Type': blob.type || 'audio/webm' }, body: blob });
+// Live dictation: the text grows in the field while speaking (each piece after a pause), the field keeps what was there before
+async function startLive(stream) {
+  const ctx = dictationContext(), el = textField(), base = el.value.trimEnd(), t0 = Date.now();
+  const show = (txt) => { el.value = base && txt ? base + ' ' + txt : base || txt; el.dispatchEvent(new Event('input', { bubbles: true })); el.scrollTop = el.scrollHeight; };
+  const L = CONV.live = { ctx, base, show, t0, pending: 0, text: '' };
+  L.h = await (await import('./live-dictation.js')).startLiveDictation(stream, {
+    transcribe: async (buf, prev) => (await transcribeRecording(new Blob([buf], { type: 'audio/wav' }), { words: [ctx.words, prev].filter(Boolean).join('. '), polish: false })).text || '',
+    onText: (txt, pending) => { if (CONV.live !== L) return; L.text = txt; L.pending = pending; if (txt) show(txt); micStatus(); },
+    // "recording" shows only once audio really flows plus a short margin (words said right after the click used to be cut off)
+    onReady: () => setTimeout(() => { if (CONV.live === L && CONV.mic === 'starting') { CONV.mic = 'uploading'; CONV.micStart = Date.now(); micStatus(); } }, 150),
+    onError: (err) => toastK(T('app.conv.transcriptionFailed', { error: err.message })),
+  });
+}
+async function stopLive() {
+  const L = CONV.live; if (!L?.h) return;
+  CONV.mic = 'transcribes'; micStatus();
+  try {
+    const raw = await L.h.stop();
+    if (raw) {
+      L.show(raw); // the last piece is in, now Haiku polishes the whole text once
+      const r = await fetch('/api/transcript/polish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: raw, ...L.ctx }) });
+      const d = await r.json().catch(() => ({}));
+      const el = textField(), shown = L.base && raw ? L.base + ' ' + raw : L.base || raw;
+      if (r.ok && d.text && el.value === shown) L.show(d.text); // only when the user did not edit the field meanwhile
+    }
+    CONV.last = T('app.conv.transcription', { s: ((Date.now() - L.t0) / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }) });
+  } catch (err) { toastK(T('app.conv.transcriptionFailed', { error: err.message })); }
+  CONV.live = null; CONV.mic = 'none'; micStatus(); textField().focus();
+}
+// fallback without AudioWorklet: one recording, transcribed and polished after stop
+function micRecorder(stream) {
+  const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((x) => MediaRecorder.isTypeSupported?.(x)) || '';
+  const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined), pieces = [], ctx = dictationContext();
+  rec.ondataavailable = (e) => e.data.size && pieces.push(e.data);
+  rec.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    CONV.mic = 'transcribes'; micStatus();
+    try { const r = await transcribeRecording(new Blob(pieces, { type: rec.mimeType || 'audio/webm' }), ctx); insertText(r.text); CONV.last = T('app.conv.transcription', { s: ((r.msTotal || r.msTranscription) / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }) }); }
+    catch (err) { toastK(T('app.conv.transcriptionFailed', { error: err.message })); }
+    CONV.mic = 'none'; micStatus();
+  };
+  CONV.rec = rec;
+  rec.onstart = () => setTimeout(() => { if (CONV.rec === rec && rec.state === 'recording') { CONV.mic = 'uploading'; CONV.micStart = Date.now(); micStatus(); } }, 250);
+  rec.start();
+}
+// vocabulary (floor, folder, team) and the last messages of the open conversation: the server gives them to Whisper and Haiku
+// so names and terms come out right; only text, the audio stays on the Mac
+function dictationContext() {
+  const P = chatP(); if (!P) return {};
+  const words = [P.def.name, (P.def.path || '').split('/').pop(), ...(P.agents || []).map((a) => a.name)].filter(Boolean);
+  const last = (CONV.open != null ? CONV_STORE.messages.get(CONV.open) || [] : []).filter((s) => (s?.type === 'user' || s?.type === 'assistant') && s.text).slice(-2);
+  return { words: [...new Set(words)].join(', '), context: last.map((s) => `${s.type}: ${s.text.slice(-700)}`).join('\n') };
+}
+export async function transcribeRecording(blob, { words = '', context = '', polish = true } = {}) {
+  const q = new URLSearchParams(); if (words) q.set('words', words.slice(-900)); if (context) q.set('context', context.slice(-1500)); if (!polish) q.set('polish', '0');
+  const r = await fetch('/api/transcript' + (q.size ? '?' + q : ''), { method: 'POST', headers: { 'Content-Type': blob.type || 'audio/webm' }, body: blob });
   const d = await r.json(); if (!r.ok) throw new Error(d.error || r.status); return d;
 }
 function insertText(t) { const el = textField(); el.value = (el.value ? el.value.trimEnd() + ' ' : '') + (t || ''); el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); }
 function micStatus() {
   $('micBtn').classList.toggle('on', CONV.mic === 'uploading'); $('micBtn').classList.toggle('pr', CONV.mic === 'transcribes');
   const s = Math.round((Date.now() - CONV.micStart) / 1000);
-  $('micStatus').innerHTML = CONV.mic === 'uploading' ? `<span class="rec"></span>${T('app.conv.recording')} ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}<span class="waves">${'<i></i>'.repeat(9)}</span><span class="kl">${T('app.conv.micEnd')}</span>`
-    : CONV.mic === 'transcribes' ? `<span class="spin"></span>${T('app.conv.transcribing')}` : '';
+  $('micStatus').innerHTML = CONV.mic === 'uploading' ? `<span class="rec"></span>${T('app.conv.recording')} ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}${CONV.live?.pending ? `<span class="spin"></span>` : ''}<span class="waves">${'<i></i>'.repeat(9)}</span><span class="kl">${T('app.conv.micEnd')}</span>`
+    : CONV.mic === 'transcribes' ? `<span class="spin"></span>${T(CONV.live ? 'app.conv.polishing' : 'app.conv.transcribing')}` : CONV.mic === 'starting' ? `<span class="spin"></span>${T('app.conv.micStarting')}` : '';
   $('micStatus').classList.toggle('on', CONV.mic !== 'none');
 }
 
@@ -1390,6 +1614,8 @@ export function drawLimits() {
 // ---------- init ----------
 export function initConversations(toast) {
   toastK = toast;
+  initWorktree(toast); window.addEventListener('city:worktree', () => scheduleRender());
+  initChanges(toast); window.addEventListener('city:changes', () => scheduleRender()); // Changes button count and the on state
   initFile(toast, baseConv); // first, so that its Esc (close the preview) goes before the Esc of focus mode
   $('content').addEventListener('pointerdown', action);
   initChoice();

@@ -10,9 +10,10 @@ import { setLocation } from './daylight.js';
 // mode: 'isReal' | 'demo'; wanted = what you chose (on a server outage it differs from mode)
 // modules: which optional parts are enabled (home, mail, mobile). The server sends them in /api/world in the field `modules`; when it does not have it (older server), everything is enabled.
 // The address ?withoutModules turns them all off (checking the core without Home). user: { name } from the server (without it the app does not address anyone by name).
+// brain: is a Brain set in world.json; without it there is no Brain building, card, key G or flows (the demo always has one).
 // city: default scene from the server ('layers' | 'classic'), until the user switches it in ⋯ (localStorage agentic-original-city).
 export const MODULES = ['home', 'mail', 'mobile'];
-export const SOURCE = { mode: 'demo', wanted: 'isReal', reason: '', created: null, archiveAfterDays: 30, home: [], modules: Object.fromEntries(MODULES.map((k) => [k, true])), user: null, city: null };
+export const SOURCE = { mode: 'demo', wanted: 'isReal', reason: '', created: null, archiveAfterDays: 30, home: [], brain: true, modules: Object.fromEntries(MODULES.map((k) => [k, true])), user: null, city: null };
 // tower positions (x, z) by the building's order in the world (slot 0 to 4); the city has five places around the Brain
 const SLOTS = [[-14, -15], [14, -15], [0, -27], [-28, -15], [28, -15]]; // the first three are the original places, the 4th and 5th building go to the edges of the back row (more than 5 buildings are not shown)
 const HOUR = 3600 * 1000;
@@ -28,16 +29,17 @@ function rows(b) {
   return r.slice(0, 2);
 }
 
+const hasBrain = (d) => !!(d.brain || (Array.isArray(d.modules) ? d.modules.includes('home') : d.modules?.home));
 function convertWorld(d) {
   const now = Date.now();
   const buildings = d.buildings.slice(0, SLOTS.length).map((b, slot) => {
-    const floor = (p) => ({ n: p.n, description: p.description || p.n, status: p.pending ? 'pending' : p.working || (p.lastSeen && now - p.lastSeen < HOUR) ? 'work' : 'none', sessions: p.sessions, lastSeen: p.lastSeen, activity: p.activity, path: p.shortPath, id: p.id, team: p.team || [] });
+    const floor = (p) => ({ n: p.n, description: p.description || p.n, status: p.pending ? 'pending' : p.working || (p.lastSeen && now - p.lastSeen < HOUR) ? 'work' : 'none', sessions: p.sessions, lastSeen: p.lastSeen, activity: p.activity, path: p.shortPath, id: p.id, team: p.team || [], ...(p.sandbox ? { sandbox: true } : {}) }); // sandbox: the Learn practice floor (lessons.js)
     const x = { key: b.key, title: b.title, color: b.color, slot, position: SLOTS[slot], floors: b.floors.map(floor), archive: b.archive.map(floor) };
     x.rows = rows(x);
     return x;
   }).filter((b) => b.floors.length);
-  const m = d.brain || {};
-  buildings.push({ key: 'brain', title: T('app.city.brain'), color: '#2bb68a', pavilion: true, floors: [{ n: 'Second Brain', description: T('app.data.second_brain'), status: 'work', sessions: m.sessions || 0, lastSeen: m.lastSeen, activity: m.lastSeen, path: m.shortPath, id: m.id || 'brain', team: m.team || [] },
+  const m = d.brain || {}; // without `brain` in world.json no Brain building (2026-12-27: it showed the sample one with invented notes); with Home it stays, its floor Universal is under it
+  if (hasBrain(d)) buildings.push({ key: 'brain', title: T('app.city.brain'), color: '#2bb68a', pavilion: true, floors: [{ n: 'Second Brain', description: T('app.data.second_brain'), status: 'work', sessions: m.sessions || 0, lastSeen: m.lastSeen, activity: m.lastSeen, path: m.shortPath, id: m.id || 'brain', team: m.team || [] },
     // Universal (2026-11-15): a universal chat outside projects, virtual floor `brain/universal` (the server knows it via findFloor, the app adds it to /api/world); lead Secretary
     { n: 'Univerzál', description: T('app.data.universal_chat_outside_projects'), status: 'none', sessions: 0, id: 'brain/universal', team: [], lead: { name: T('app.source.secretary'), emoji: '🗂️', role: T('app.data.universal_asistent_things_outside_project') } }] });
   const c = d.controlCenter; // Control Center = the city's app (~/Development/mesto-agentov), a separate building between the towers
@@ -68,11 +70,12 @@ export async function loadWorld() {
       const r = await fetch('/api/world', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
       if (!r.ok) throw new Error(T('app.source.serverReturned', { s: r.status }));
       const d = await r.json(), buildings = convertWorld(d);
-      if (buildings.length < 2) throw new Error(T('app.source.serverNotFound'));
+      if (!buildings.some((b) => b.key !== 'brain')) throw new Error(T('app.source.serverNotFound'));
       BUILDINGS.push(...buildings);
       setBrainCount(d.brain?.count); setBrainBase(d.brain?.shortPath);
       if (d.brain) { try { const ans = await fetch('/api/brain', { cache: 'no-store', signal: AbortSignal.timeout(2500) }); if (ans.ok) setBrainGroups((await ans.json())?.groups); } catch {} } // exact group counts for the graph in the dome (on error the sample ones stay)
-      Object.assign(SOURCE, { language: d.language, mode: 'isReal', created: d.created, archiveAfterDays: d.archiveAfterDays ?? 30, home: Array.isArray(d.home) ? d.home : [] }); // home: Home buildings with a virtual floor (the building's chat, conversations.js)
+      Object.assign(SOURCE, { language: d.language, settingsError: d.settingsError || null, mode: 'isReal', created: d.created, archiveAfterDays: d.archiveAfterDays ?? 30, home: Array.isArray(d.home) ? d.home : [] }); // home: Home buildings with a virtual floor (the building's chat, conversations.js)
+      SOURCE.brain = hasBrain(d);
       determineModules(d); if (!SOURCE.modules.home) SOURCE.home = []; // without the Home module no chats of it
       return;
     } catch (e) { SOURCE.reason = e.name === 'TimeoutError' ? T('app.source.serverNotResponding') : e.message; console.warn('Mesto agentov: /api/world –', SOURCE.reason, '→ demo režim'); }

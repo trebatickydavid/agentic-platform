@@ -16,6 +16,8 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { language, setLanguage, t } from './i18n.js';
 import { legacyWorld } from './migrate.js';
+import { sandboxPath, isSandbox } from './sandbox.js';
+import { writeFile } from './store.js';
 
 const HOME = os.homedir();
 const DAY = 24 * 3600 * 1000;
@@ -200,15 +202,43 @@ function normalizeBrain(m) {
   return null;
 }
 
-// Raw world.json merged with the defaults. Buildings go in world.json order (without them the city is empty, the Control center remains).
-export function loadSetting(file) {
-  let custom = {};
+// A broken world.json (a typo while editing it by hand) must not empty the city nor turn off the push ban (2026-12-26): the last valid content stays
+// in force, from memory or from its copy on the disk (keepWorld, server.js: data/world-last.json). Without any valid content every push is banned.
+const LAST = new Map(); // file → the last valid text (parsed anew every time, callers may change the object)
+let KEPT = null; // where the copy is, null = no copy (self-test, tests)
+export function keepWorld(file) { KEPT = file; }
+const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+function parseWorld(text) { const raw = JSON.parse(text); if (!isObj(raw)) throw new Error('not an object'); if (Array.isArray(raw.buildings)) throw new Error('old format, buildings is a list'); return raw; }
+function keepCopy(text) {
+  if (!KEPT) return;
+  try { let kept = null; try { kept = fs.readFileSync(KEPT, 'utf8'); } catch {} if (kept !== text) writeFile(KEPT, text); } catch (e) { warn(`copy of world.json: ${e.message}`); }
+}
+// → { raw, error: null | text, unknown: true when nothing valid is known }
+export function rawSetting(file) {
+  if (!file) return { raw: {}, error: null };
   try {
-    if (file && fs.existsSync(file)) custom = JSON.parse(fs.readFileSync(file, 'utf8'));
-    else if (file) custom = legacyWorld(file) || {}; // not migrated yet: the original svet.json next to it, migrated in memory (migrate.js)
-  } catch (e) { warn(t('server.world.unreadable', { error: e.message })); }
-  if (!custom || typeof custom !== 'object' || Array.isArray(custom) || Array.isArray(custom.buildings)) custom = {}; // unknown or old format (buildings as an array) is ignored
-  const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
+    const text = fs.readFileSync(file, 'utf8'), raw = parseWorld(text);
+    if (LAST.get(file) !== text) { LAST.set(file, text); keepCopy(text); }
+    return { raw, error: null };
+  } catch (e) {
+    let last = LAST.get(file), error = e.message; if (last == null && KEPT) { try { last = fs.readFileSync(KEPT, 'utf8'); } catch {} }
+    if (e.code === 'ENOENT') { // never there: a new installation, or the original svet.json next to it, migrated in memory (migrate.js)
+      if (last == null) { try { return { raw: legacyWorld(file) || {}, error: null }; } catch (x) { error = x.message; } } else error = t('server.world.missing');
+    }
+    warn(t('server.world.unreadable', { error }));
+    try { return { raw: parseWorld(last), error }; } catch { return { raw: {}, error, unknown: true }; }
+  }
+}
+// guards.bannedPush = hosts agents never push to; banAllPush = every push is banned (the setting is not known: a broken world.json, or bannedPush that is not a list)
+function pushGuards({ raw, unknown }) {
+  const b = isObj(raw.guards) ? raw.guards.bannedPush : raw.guards, list = Array.isArray(b) ? b : typeof b === 'string' ? [b] : [];
+  return { guards: { bannedPush: [...new Set(list.map((h) => String(h).trim()).filter(Boolean))] }, banAllPush: !!unknown || (b != null && !Array.isArray(b) && typeof b !== 'string') };
+}
+
+// world.json merged with the defaults. Buildings go in world.json order (without them the city is empty, the Control center remains).
+export function loadSetting(file) {
+  const R = rawSetting(file), custom = R.raw;
+  const obj = (x) => (isObj(x) ? x : {});
   DICTIONARY = obj(custom.glossary);
   const buildings = {};
   for (const [key, B] of Object.entries(obj(custom.buildings))) {
@@ -227,7 +257,8 @@ export function loadSetting(file) {
     user: { ...DEFAULT.user, ...obj(custom.user) },
     language: custom.language === 'sk' ? 'sk' : 'en',
     brain: normalizeBrain(custom.brain),
-    guards: { bannedPush: [...new Set((Array.isArray(custom.guards?.bannedPush) ? custom.guards.bannedPush : []).map((h) => String(h).trim()).filter(Boolean))] },
+    ...pushGuards(R),
+    error: R.error, // world.json cannot be read, the last valid content is in force
     city: custom.city === 'classic' ? 'classic' : 'layers',
     location: validLocation(custom.location),
     glossary: DICTIONARY,
@@ -287,6 +318,10 @@ export function buildWorld({ fileSettings, now = Date.now(), all = false } = {})
     candidates.push({ key: u.building, path: floorPath, name, title: nice(name), description: captionNotes(N.buildings[u.building], name, floorPath) || nice(name), paths: [floorPath] });
   }
 
+  // the Sandbox of Learn lessons (sandbox.js): only when it exists, in the first building without subject codes (or world.json `sandbox.building`), lowest, never archived
+  const sb = sandboxPath(), keys = Object.keys(N.buildings), sbKey = N.buildings[N.sandbox?.building] ? N.sandbox.building : keys.find((k) => !N.buildings[k].subjectCode) || keys[0]; // not a school building with subject codes
+  if (sbKey && !seen.has(sb) && isSandbox(sb)) { candidates.push({ key: sbKey, path: sb, name: path.basename(sb), title: path.basename(sb), description: t('server.sandbox.description'), paths: [sb], sandbox: true }); seen.add(sb); }
+
   // sessions → floor by the longest path match (Brain too)
   const brainPath = N.brain ? nfc(expand(N.brain.path)) : null, controlCenterK = { controlCenter: true };
   const targets = [...candidates.flatMap((k) => k.paths.map((c) => ({ c, k }))), ...(brainPath ? [{ c: brainPath, k: null }] : []), ...(controlCenterPath ? [{ c: controlCenterPath, k: controlCenterK }] : [])].sort((a, b) => b.c.length - a.c.length);
@@ -317,8 +352,8 @@ export function buildWorld({ fileSettings, now = Date.now(), all = false } = {})
     const { sessions, lastSeen } = stat.get(k);
     const change = B.archive || u.archive === false ? lastChangeCache(k.path) : 0;
     const activity = Math.max(lastSeen, change);
-    let n = String(u.title || k.title).trim();
-    if (used.has(n)) n = `${n} (${B.title})`; // the floor title must be unique (the app uses it as an id and in the #… address)
+    const wanted = String(u.title || k.title).trim();
+    let n = wanted; for (let i = 1; used.has(n); i++) n = `${wanted} (${B.title}${i > 1 ? ' ' + i : ''})`; // the floor title must be unique (the app uses it as an id and in the #… address), also three of the same name in one building
     used.add(n);
     const p = {
       id: `${key}/${n}`, n, title: n, description: u.description || k.description, path: k.path, shortPath: shortenPath(k.path),
@@ -327,6 +362,7 @@ export function buildWorld({ fileSettings, now = Date.now(), all = false } = {})
       paths: k.paths, ...(k.codePath ? { codePath: k.codePath, shortCode: shortenPath(k.codePath) } : {}),
       ...(all ? { name: k.name, archiveManual: u.archive } : {}),
     };
+    if (k.sandbox) { Object.assign(p, { sandbox: true, order: p.order ?? -1 }); b.floors.push(p); continue; }
     const toArchive = u.archive === true || (u.archive !== false && B.archive && now - activity > N.archiveAfterDays * DAY);
     (toArchive ? b.archive : b.floors).push(p);
   }
@@ -344,6 +380,7 @@ export function buildWorld({ fileSettings, now = Date.now(), all = false } = {})
   return {
     created: new Date(now).toISOString(),
     user: { name: String(N.user.name || '').trim() },
+    ...(N.error ? { settingsError: N.error } : {}), // shown by the app: the change in world.json does not apply
     language: language(), // effective language (AGENTIC_LANG takes precedence over world.json)
     city: N.city,
     location: N.location,
@@ -370,8 +407,8 @@ export const shortenPathHome = shortenPath;
 export const rootApp = ROOT_APP;
 // "user" or "user (Name)" for agent texts and cards (the name is never declined)
 export const userLabel = (name) => { const m = String(name || '').trim(); return m ? t('prompt.userName', { name: m }) : t('prompt.user'); };
-// git remote hosts agents do not push to (guards.bannedPush in world.json)
-export const bannedPush = (fileSettings) => loadSetting(fileSettings).guards.bannedPush;
+// git remote hosts agents do not push to (guards.bannedPush in world.json) → { hosts, all }
+export const pushGuard = (fileSettings) => { const N = loadSetting(fileSettings); return { hosts: N.guards.bannedPush, all: N.banAllPush }; };
 
 // Standalone run: node build-world.js → prints an overview (to check world.json)
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {

@@ -22,13 +22,15 @@ import { ico } from './icons.js';
 import { M } from './modules.js';
 import { locale, t as tr, tn } from './i18n.js';
 import { floorLabel } from './control-center.js';
+import { memoryHtml, attachMemory } from './floor-memory.js'; // Instructions & memory of the open conversation's floor (2026-12-03)
 import { demoChatOff, demoChatOpened, demoLimits, demoChatDecide, demoBusySeed, isBusy } from './demo-chat.js'; // demo conversation and usage (Workroom promo, only in the demo)
+import { appItems, appRowHtml } from './app-sessions.js'; // Claude app sessions in the dispatch (2026-12-08)
 import { everyRun, floorRuns, onWorkflows, workflowRowHtml, workflowDetailHtml, attachWorkflowCards, REPLAY, HISTORY, loadHistory, loadRunDetail, startReplay, historyRowHtml } from './workflows.js';
 
-const KEY = { mode: 'city-workroom', pack: 'city-workroom-pack', status: 'city-workroom-status19', conv: 'city-workroom-conv', map: 'city-workroom-without-map', today: 'city-workroom-without-today' };
+const KEY = { memory: 'city-workroom-without-memory', mode: 'city-workroom', pack: 'city-workroom-pack', status: 'city-workroom-status19', conv: 'city-workroom-conv', map: 'city-workroom-without-map', today: 'city-workroom-without-today' };
 const read = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const save = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
-const P = { q: '', building: 'all', po: null, more: false, agOpen: false, pack: false, status: false, withoutMap: false, withoutToday: false, drawT: null, lastConv: null, demoOpen: null };
+const P = { q: '', building: 'all', po: null, more: false, agOpen: false, pack: false, status: false, withoutMap: false, withoutToday: false, withoutMemory: false, visitN: 0, drawT: null, lastConv: null, demoOpen: null };
 const DAY = 864e5, MAX_RECENT = 12;
 const without = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); // without diacritics like command-palette.js
 const write = (el, h) => { if (el && el._h !== h) { el._h = h; el.innerHTML = h; } }; // the DOM changes only on change (hover and click do not lose their element)
@@ -140,11 +142,19 @@ function drawList(D) {
   let h = '';
   if (D.pin.length) h += `<div class="pr-sec pin">${ico('pin')} ${tr('app.workroom.sec_pinned')}</div>` + D.pin.map((k) => row(k, D)).join('');
   if (D.pending.length) h += `<div class="pr-sec pending">${ico('pending')} ${tr('app.workroom.sec_pending')}</div>` + D.pending.map((k) => row(k, D)).join('');
+  // Claude app sessions (app-sessions.js, 2026-12-08): waiting ones under their own heading right after the City ones, the others
+  // (working, or with a context guard; Resolved ones have none since 2026-12-09) below Running; the same building, floor and search filters as conversations
+  const tq = without(P.q).trim().split(/\s+/).filter(Boolean);
+  const apps = appItems().filter((x) => { const I = D.M.get(x.floor); if (P.building !== 'all' && I?.key !== P.building) return false; if (P.po && x.floor !== P.po) return false; const s = without(`${x.title} ${x.floorName} ${x.where}`); return tq.every((w) => s.includes(w)); });
+  const appsW = apps.filter((x) => x.waiting), appsO = apps.filter((x) => !x.waiting && (x.status === 'running' || x.guard)).slice(0, 6);
+  const appRow = (x) => appRowHtml(x, D.M.get(x.floor) || null, when(x.at));
+  if (appsW.length) h += `<div class="pr-sec pending">${ico('pending')} ${tr('app.apps.sec')}</div>` + appsW.map(appRow).join('');
   // Workflow runs (workflows.js, 2026-11-29): running ones in Running, finished ones (until closed) in their own section below
   const wfs = isReal() || isBusy() ? everyRun().filter((r) => D.M.get(r.floor) && (!P.po || r.floor === P.po)) : [], wfLive = wfs.filter((r) => r.status === 'running'), wfOver = wfs.filter((r) => r.status !== 'running');
   const wfRow = (r) => { const I = D.M.get(r.floor); return workflowRowHtml(r, short(floorLabel(I.n)), I.color, P.wf === r.id); };
   if (D.running.length || wfLive.length) h += `<div class="pr-sec work"><span class="point work"></span> ${tr('app.workroom.sec_running')}</div>` + wfLive.map(wfRow).join('') + D.running.map((k) => row(k, D)).join('');
   if (wfOver.length) h += `<div class="pr-sec under">${tr('app.wf.secWorkflow')}</div>` + wfOver.map(wfRow).join('');
+  if (appsO.length) h += `<div class="pr-sec under">${tr('app.apps.secOther')}</div>` + appsO.map(appRow).join('');
   const midnight = new Date().setHours(0, 0, 0, 0);
   const grp = [[tr('app.workroom.today'), midnight], [tr('app.workroom.yesterday_v'), midnight - DAY], [tr('app.workroom.tyzden'), midnight - 6 * DAY]].concat(D.searches || P.po || P.building !== 'all' ? [[tr('app.workroom.older'), -Infinity]] : []); // 2026-11-18: with a floor or building filter also those older than a week, otherwise a quiet office looks empty
   const ost = D.ost.filter((k) => (k.changed || 0) >= grp[grp.length - 1][1]);
@@ -222,6 +232,14 @@ function drawStatus(D) {
   write($('prToday'), !isReal() || !(alert.length || poR || seen.length || d?.error) ? '' : P.withoutToday ? hlToday : hlToday + alert.map((t) => `<div class="pr-res err">${ico('warning')} ${esc(t)}</div>`).join('') + (d?.error ? `<div class="pr-res err">${esc(d.error)}</div>` : '')
     + poR + seen.map((x) => `<div class="pr-dn" title="${esc(`${x.code || tr('app.workroom.personal')}${x.tomorrow ? ' · ' + tr('app.workroom.tomorrow') : ''}`)}"><span class="kd">${esc(x.when || '')}</span><span class="tx">${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.text)}</a>` : esc(x.text)}</span></div>`).join('')
     + (pol.length > seen.length ? `<div class="pr-res">${tr('app.workroom.a_more', { n: pol.length - seen.length })}</div>` : ''));
+  drawMemory();
+}
+// Instructions & memory (floor-memory.js) of the open conversation's floor: loaded once per floor and Workroom opening, the DOM only on change
+function drawMemory() {
+  const el = $('prMemory'), pid = isReal() ? chatP()?.def?.id : null; if (!el) return;
+  const head = (k, title, n) => `<div class="pr-sk"><button class="pr-collapse" data-pa="section" data-s="memory"><span>${title}</span>${n ? `<em>${n}</em>` : ''}<i>${P.withoutMemory ? '▸' : '▾'}</i></button></div>`;
+  const h = pid ? memoryHtml('workroom', pid, pid + ':' + P.visitN, head, P.withoutMemory, () => { el._h = null; if (workroom) drawMemory(); }) : '';
+  if (el._h !== h) { el._h = h; el.innerHTML = h; attachMemory(el, { place: 'workroom', pid, base: '', redraw: () => { el._h = null; drawMemory(); }, toast }); }
 }
 
 // ---------- drawing (at most once per second or on a server event) ----------
@@ -252,7 +270,7 @@ function drawPath(D) {
 function schedule() { if (!workroom || P.drawT) return; P.drawT = setTimeout(() => { P.drawT = null; draw(); }, 150); }
 function setPack(on) { P.pack = on; document.body.classList.toggle('prPack', on); save(KEY.pack, on ? '1' : '0'); $('prPackBtn').title = on ? tr('app.workroom.expand') : tr('app.workroom.collapse'); }
 function setSection(s, without, persist = true) { // 2026-11-18: collapsible city overview (map + waiting/running) and For today, remembered
-  if (s === 'map') { P.withoutMap = without; document.body.classList.toggle('prWithoutMap', without); } else P.withoutToday = without;
+  if (s === 'map') { P.withoutMap = without; document.body.classList.toggle('prWithoutMap', without); } else if (s === 'memory') P.withoutMemory = without; else P.withoutToday = without;
   if (persist) save(KEY[s], without ? '1' : '0');
 }
 function setStatus(on, persist = true) { P.status = on; document.body.classList.toggle('prWithoutStatus', !on); if (persist) save(KEY.status, on ? '1' : '0'); $('prStatusBtn').classList.toggle('on', on); if (on) draw(); }
@@ -263,6 +281,7 @@ function filterPo(pid) { P.po = P.po === pid ? null : pid; if (P.po) P.building 
 export async function openWorkroom({ withoutConv = false } = {}) {
   if (STANDALONE || workroom) return;
   setState({ workroom: true, hover: null }); document.body.classList.add('workroom'); save(KEY.mode, '1');
+  P.visitN++; // Instructions & memory: every opening of the Workroom is a new visit (a fresh load)
   renderer.domElement.style.display = 'none'; labelRenderer.domElement.style.display = 'none'; $('tip').style.display = 'none';
   if (focusConv) setFocus(false); // focus makes no sense in the Workroom, the chat is in the middle anyway
   dispatchEvent(new Event('city-workroom')); // main.js stops the render loop
@@ -375,7 +394,7 @@ function click(e) {
     case 'search': openPalette(); break;
     case 'status': setStatus(!P.status); break;
     case 'pack': setPack(!P.pack); break;
-    case 'section': setSection(t.dataset.s, !(t.dataset.s === 'map' ? P.withoutMap : P.withoutToday)); draw(); break;
+    case 'section': setSection(t.dataset.s, !(t.dataset.s === 'map' ? P.withoutMap : t.dataset.s === 'memory' ? P.withoutMemory : P.withoutToday)); draw(); break;
     case 'create': create(); break;
     case 'path': openConv(null); draw(); break;
     case 'more': P.more = true; draw(); break;
@@ -416,7 +435,7 @@ function initWidth() {
 export function initWorkroom() {
   if (STANDALONE) return;
   P.pack = read(KEY.pack) === '1'; P.status = read(KEY.status) === '1'; // v19: closed by default, only your choice is remembered
-  setSection('map', read(KEY.map) === '1', false); setSection('today', read(KEY.today) === '1', false);
+  setSection('map', read(KEY.map) === '1', false); setSection('today', read(KEY.today) === '1', false); setSection('memory', read(KEY.memory) === '1', false);
   setPack(P.pack); setStatus(P.status, false);
   const el = $('workroom');
   el.addEventListener('click', click);

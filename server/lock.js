@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { IS_MAC } from './platform.js';
 import { t } from './i18n.js';
+import { readJson, writeJson } from './store.js';
 
 // Outside macOS (no Touch ID) the lock is off: the server is protected only by listening on 127.0.0.1.
 // On macOS `lock` in world.json decides: "auto" (default) = on when the helper exists or can be compiled, otherwise off with a warning, so that
@@ -41,7 +42,7 @@ export function initLock(root, { selftest = false, mode = 'auto', tools } = {}) 
   fs.mkdirSync(path.dirname(f), { recursive: true });
   fs.writeFileSync(f, KEY_SELFTEST + '\n', { mode: 0o600 });
   FILE = path.join(ROOT, 'data', 'lock.json');
-  try { for (const [h, time] of Object.entries(JSON.parse(fs.readFileSync(FILE, 'utf8')))) keys.set(h, time); } catch {}
+  for (const [h, time] of Object.entries(readJson(FILE, {}, { backup: false }))) keys.set(h, time);
   tidyKeys();
   setInterval(tidyKeys, 15e3).unref();
   return '';
@@ -51,7 +52,7 @@ function tidyKeys() {
   const t = Date.now();
   for (const [h, time] of keys) if (t - time > IDLE_MS + RESERVE_MS) { keys.delete(h); change = true; }
   for (const [res, h] of streams) if (!keys.has(h)) { streams.delete(res); try { res.end(); } catch {} }
-  if (change && FILE) { change = false; try { fs.writeFileSync(FILE, JSON.stringify(Object.fromEntries(keys)), { mode: 0o600 }); } catch {} }
+  if (change && FILE) { change = false; try { writeJson(FILE, Object.fromEntries(keys), { mode: 0o600, indent: 0, flush: false }); } catch {} }
 }
 
 const keyFromRequest = (req, url) => String(req.headers['x-city-key'] || url.searchParams.get('key') || '');

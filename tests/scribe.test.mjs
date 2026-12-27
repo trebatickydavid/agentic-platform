@@ -68,6 +68,7 @@ const d = collectMaterials('2026-11-25', {
   findFloor: (id) => (id === 'p' ? P1 : id === 'without' ? { id, n: 'Bez', path: '/tmp' } : { id, virtual: true }),
   noteTarget: (P) => (P.id === 'p' ? c : { kind: 'none' }),
   recordsFrom: () => [{ when: T25, floor: 'p', result: 'rejected', text: 'Nechcem toto' }], unresolved: () => [], commits: () => ['abc1234 commit'],
+  appTurnsWindow: () => [], // Claude app sessions: tests/chronicler-app.test.mjs (never the real ~/.claude/projects here)
 });
 assert.deepEqual(d.floors.map((p) => p.id), ['p']);
 const tx = materialText(d);
@@ -80,7 +81,7 @@ const two = (when) => ({
     { conv: 'k1', floor: 'p', agent: 'lead', title: 'A', turns: Array.from({ length: 40 }, () => ({ when, user: long, assistant: long })) },
     { conv: 'k4', floor: 'q', agent: 'lead', title: 'D', turns: [{ when, user: 'a', assistant: 'b' }] },
   ].filter((x) => x.turns[0].when >= from && x.turns[0].when < po),
-  findFloor: (id) => (id === 'p' ? P1 : P2), noteTarget: () => c, recordsFrom: () => [], unresolved: () => [], commits: () => [],
+  findFloor: (id) => (id === 'p' ? P1 : P2), noteTarget: () => c, recordsFrom: () => [], unresolved: () => [], commits: () => [], appTurnsWindow: () => [],
 });
 const z25 = two(T25), d25 = collectMaterials('2026-11-25', { ...z25, carry: [] });
 materialText(d25, 20000);

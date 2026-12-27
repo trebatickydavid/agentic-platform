@@ -12,19 +12,20 @@
 //   capMessages  – % of 5 h per message (lead + team); when exceeded, the agent waits for the card before the next tool
 //   thresholdContext – from how many context tokens the app warns before sending
 //   idleMin – after how many idle minutes the cache (1 h) expired and continuing writes the whole context again
-import fs from 'node:fs';
 import path from 'node:path';
 import { t } from './i18n.js';
+import { readJson, saveJson } from './store.js';
+import { rawSetting } from './build-world.js';
 
 const DEFAULT_FACTORS = { opus: 1, sonnet: 0.6, haiku: 0.2, fable: 2 };
 const INITIAL_CALIBRATION = 466000;
 let FILE = null, WORLD = null, D = { perPercent: INITIAL_CALIBRATION, factors: {}, windows: [] };
 let saveT = null;
-const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { fs.writeFileSync(FILE, JSON.stringify(D, null, 1)); } catch {} }, 2000); };
+const save = () => { clearTimeout(saveT); saveT = setTimeout(() => saveJson(FILE, D), 2000); };
 
 export function setUsage({ data, worldJson, limits: l }) {
   FILE = path.join(data, 'usage.json'); WORLD = worldJson; if (l) limits = l;
-  try { D = { ...D, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; } catch {}
+  D = { ...D, ...readJson(FILE, {}) };
 }
 
 // Saving level (2026-11-22, Settings window → Usage). The chosen level (data/usage.json) takes precedence over capMessages
@@ -52,7 +53,7 @@ export function savingState() {
 }
 
 export function settings() {
-  let s = {}; try { s = JSON.parse(fs.readFileSync(WORLD, 'utf8')).usage || {}; } catch {}
+  const s = (WORLD && rawSetting(WORLD).raw.usage) || {};
   const number = (x, d, min, max) => (Number.isFinite(+x) && +x >= min && +x <= max ? +x : d);
   const chosen = D.level in LEVELS ? D.level : null, h5 = limits()?.h5?.p;
   const auto = chosen !== 'high' && h5 != null && h5 >= AUTO_THRESHOLD;

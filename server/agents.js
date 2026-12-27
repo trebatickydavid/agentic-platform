@@ -13,7 +13,8 @@
 
 import { createSdkMcpServer, getSessionMessages, listSessions, query, renameSession, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { fillTemplate, noteCandidates, userLabel, loadSetting, loadSessions, normalizeNotes, bannedPush } from './build-world.js';
+import { SANDBOX_PRESET } from './sandbox.js';
+import { fillTemplate, noteCandidates, userLabel, loadSetting, loadSessions, normalizeNotes, pushGuard, rawSetting } from './build-world.js';
 import { commitNow, underLaunchd, serverSelftest } from './control-center.js';
 import { toolId } from './tools.js';
 import { WRITE_TOOLS, toolPath, filePreview } from './files.js';
@@ -24,7 +25,15 @@ import { t as tl } from './i18n.js';
 import { MODELS, normalizeModel, initModels } from './models.js';
 import * as pendingCards from './pending-cards.js'; // pending cards survive a server restart (2026-12-01)
 import * as wakeups from './wakeups.js'; // wake_when tool: waits for a detached job and wakes the agent
-import { commitFromStep, scribeCard, processTurn, resolveCard as resolveScribeCard } from './scribe.js'; // Scribe after a turn (2026-11-25)
+import { commitFromStep, scribeCard, processTurn, resolveCard as resolveScribeCard, moveFloors as moveScribeCards } from './scribe.js';
+import { readJson, saver, writeFile, writeJson } from './store.js'; // atomic writes, damaged files aside, daily backup (2026-12-26)
+import { adoptions } from './floor-moves.js';
+import { day as localDay } from './agent-runs.js';
+import { rewindFilesAt as rewindCore, previewShape } from './rewind.js'; // rewind (2026-12-03)
+import { reviewState, reviewDiff } from './diff-review.js'; // Changes in the chat (2026-12-03)
+import { headOf, repoOf } from './git-changes.js';
+import { createWorktree, worktreeState, mergeWorktree, removeWorktree, releaseIfSafe, orphanState, orphanWorktrees } from './worktrees.js'; // own working copy for a parallel conversation (2026-12-04)
+import { readMemory, deleteMemory } from './memory.js'; // Instructions & memory in the panel (2026-12-03): promoting a memory to a rule // Scribe after a turn (2026-11-25)
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -73,6 +82,9 @@ export const MODES = [
   { id: 'auto', name: 'Auto', get description() { return tl('server.mode.auto.description'); } },
 ];
 const PRESET = { model: 'claude-opus-5-5', effort: 'medium', mode: 'default' }; // Ask by default (0.4.2): a new user sees every write and command first; Auto for everything = "agents": { "mode": "auto" } in world.json
+// Claude in Chrome for floor agents: only with "agents": { "chrome": true } in world.json, because agents then act with the user's logins
+let chromePreset = false;
+export const chromeAllowed = (a) => (typeof a?.chrome === 'boolean' ? a.chrome : chromePreset);
 const validModel = normalizeModel; // an old id (claude-fable-5-1) moves to the newest of its family
 const validEffort = (e) => (EFFORTS.includes(e) ? e : null);
 const validMode = (r) => (MODES.some((x) => x.id === r) ? r : null);
@@ -123,15 +135,16 @@ function foldersCommand(command, cwd) {
   }
   return [...out];
 }
-const hosts = () => { try { return bannedPush(WORLD_JSON || path.join(CITY, 'world.json')); } catch { return []; } };
+const pushBan = () => { try { return pushGuard(WORLD_JSON || path.join(CITY, 'world.json')); } catch { return { hosts: [], all: true }; } }; // all: the setting is not known (broken world.json), then no push at all
 const hostRe = (h) => new RegExp(h.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'i');
 const bannedRepo = (dir, re) => { while (dir && !fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir); try { return re.test(execFileSync('git', ['-C', dir, 'remote', '-v'], { timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).toString()); } catch { return false; } };
 export const pushBanned = (command, cwd = process.cwd()) => {
-  const h = hosts(); if (!h.length || !isPush(command)) return false;
+  if (!isPush(command)) return false;
+  const { hosts: h, all } = pushBan(); if (all) return true; if (!h.length) return false;
   const re = hostRe(h);
   return re.test(command) || foldersCommand(command, cwd).some((d) => bannedRepo(d, re));
 };
-const BAN_PUSH = () => tl('prompt.ban.push');
+const BAN_PUSH = () => tl(pushBan().all ? 'prompt.ban.pushWorld' : 'prompt.ban.push');
 // Permanent deletion (rm, rmdir, unlink, git clean, find -delete, shred) in modes without a card (Edit without asking, Auto):
 // banned, deleting only by moving to the Trash. In Ask mode it goes through a card, where the user sees it and decides.
 const DELETION = /(?:^|[;&|(`\n]|\$\()\s*(?:sudo\s+)?(?:rm|rmdir|unlink|shred)\b|\bgit\s+clean\b|\bfind\b[^;&|]*\s-delete\b/;
@@ -151,9 +164,19 @@ const PLIST_RE = new RegExp('^' + fwd(path.join(HOME, 'Library', 'LaunchAgents')
 const DATA_DIR_RE = /^data(?:-(?:backup|zaloha)[^/]*|\.migrating[^/]*)?(?:\/|$)/;
 // Approval API the agent never calls (only the user by clicking). Both shapes are guarded during the transition:
 // the English routes (current code) and the original Slovak ones (older floors, agents and notes still know them).
-const CLICK_API = /\/api\/(?:control-center\/(?:commit|push|restart)|permission|card|claude-app|new-session|rules|sorting\/(?:proposal|exceptions|approve|is)|inbox|house\/(?:diary|toggle|run)|mail\/(?:answer|toggle|run|pass\/(?:action|resolve|collect|explain))|library\/(?:rating|toggle|run)|garden\/uncheck|playground\/(?:write|toggle|run)|tasks\/(?:change|new|names|restore|toggle|run)|dispatch\/(?:run|prepare|cancel|card)|brain\/answer|chronicler\/(?:toggle|run)|scribe)\b/;
+const CLICK_API = /\/api\/(?:control-center\/(?:commit|push|restart)|permission|card|claude-app|new-session|rules|sorting\/(?:proposal|exceptions|approve|is)|inbox|house\/(?:diary|toggle|run)|mail\/(?:answer|toggle|run|pass\/(?:action|resolve|collect|explain))|library\/(?:rating|toggle|run)|garden\/uncheck|playground\/(?:write|toggle|run)|tasks\/(?:change|new|names|restore|toggle|run)|dispatch\/(?:run|prepare|cancel|card)|brain\/answer|chronicler\/(?:toggle|run)|scribe|run\/(?:start|stop)|conv\/(?:rewind|worktree-(?:merge|discard))|worktrees|memory\/(?:delete|promote)|sandbox|app-sessions\/(?:open|handoff|resolve))\b/;
 const CLICK_API_LEGACY = /\/api\/(?:centrala\/(?:commit|push)|povolenie|karta|claude-appka|nova-session|pravidla|triedenie\/(?:navrh|vynimky|schval|is)|inbox|dom\/(?:dennik|prepni|spusti)|posta\/(?:odpoved|prepni|spusti|pas\/(?:akcia|vybav|zber|vysvetli))|kniznica\/(?:hodnotenie|prepni|spusti)|zahrada\/odskrtni|ihrisko\/(?:zapis|prepni|spusti)|ulohy\/(?:zmen|nova|nazvy|obnov|prepni|spusti)|dispecing\/(?:spusti|priprav|zrus|karta)|mozog\/odpoved|kronikar\/(?:prepni|spusti)|zapisovac)\b/;
-const inCity = (a) => a === fwd(CITY) || a.startsWith(fwd(CITY) + '/');
+// A conversation's own copy of the City repository (server/worktrees.js) lives outside it: its paths count as the City's (data/, node_modules/, old prototypes stay protected there too).
+const sameDir = (a, b) => { try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return fwd(a) === fwd(b); } };
+function worktreeAsCity(a) {
+  for (const k of CONV.values()) {
+    const w = k.worktree; if (!w?.path || !sameDir(w.repo, CITY)) continue;
+    const p = fwd(w.path).normalize('NFC');
+    if (a === p || a.startsWith(p + '/')) return fwd(CITY) + a.slice(p.length);
+  }
+  return a;
+}
+const inCity = (a) => { a = worktreeAsCity(a); return a === fwd(CITY) || a.startsWith(fwd(CITY) + '/'); };
 const BAN_DATA = () => tl('prompt.ban.data');
 const BAN_NODE = () => tl('prompt.ban.node');
 const BAN_PROTOTYPE = () => tl('prompt.ban.prototype');
@@ -161,7 +184,7 @@ const BAN_SERVER = () => tl('prompt.ban.server');
 const BAN_CLICK = () => tl('prompt.ban.click');
 // protected path (absolute) → ban reason or null. maz = the command deletes or moves (also catches deleting a whole folder above data/)
 function protectedPath(abs, deleting = false) {
-  abs = fwd(abs).normalize('NFC').replace(/(.)\/+$/, '$1');
+  abs = worktreeAsCity(fwd(abs).normalize('NFC').replace(/(.)\/+$/, '$1'));
   if (PLIST_RE.test(abs)) return BAN_SERVER();
   if (deleting && (abs === fwd(CITY) || fwd(CITY).startsWith(abs === '/' ? '/' : abs + '/'))) return BAN_DATA();
   if (!inCity(abs)) return null;
@@ -245,7 +268,7 @@ function secret() {
     files: SECRET_FILES.flatMap((f) => double(path.join(CITY, 'data', f))),
     // data/ and its migration copies (data-backup-<date>/, data-zaloha-<date>/, data.migrating/) with the same secret files
     dataRe: new RegExp(`^(?:${cities.map(escRe).join('|')})/data(?:-(?:backup|zaloha)[^/]*|\\.migrating[^/]*)?$`),
-    fileRe: new RegExp(`^(?:${cities.map(escRe).join('|')})/data(?:-(?:backup|zaloha)[^/]*|\\.migrating[^/]*)?/(?:${SECRET_FILES.map(escRe).join('|')})$`),
+    fileRe: new RegExp(`^(?:${cities.map(escRe).join('|')})/data(?:-(?:backup|zaloha)[^/]*|\\.migrating[^/]*)?/(?:${SECRET_FILES.map(escRe).join('|')})(?:\\.damaged-[^/]*|\\.tmp)?$`), // also a damaged one moved aside (store.js)
     data: double(path.join(CITY, 'data')),
     backup: cities.flatMap((c) => [c + '/data-backup-x', c + '/data-zaloha-x', c + '/data.migrating']),
   });
@@ -271,7 +294,7 @@ function globRegex(g) { // ripgrep glob (**, *, ?, {a,b}, [..]) → RegExp over 
 function globHitsSecret(base, g, T) { // can a glob (Grep glob, Glob pattern) select a secret file? A negative exception (!…) is ignored.
   g = fwd(String(g || '').trim()); if (!g || g.startsWith('!')) return false;
   let re; try { re = globRegex(low(g.startsWith('/') || /^[a-z]:\//i.test(g) ? path.posix.normalize(g) : g.includes('/') ? path.posix.normalize(low(base) + '/' + g) : low(base) + '/**/' + g)); } catch { return true; }
-  const probes = [...T.files, ...T.backup.flatMap((b) => SECRET_FILES.map((f) => b + '/' + f)), ...T.dirs.flatMap((d) => [d, d + '/notion-token', d + '/x', d + '/brana/x', d + '/brana/leaf.key', d + '/brana/ca.key', d + '/brana/vapid.json'])];
+  const probes = [...T.files, ...T.files.map((f) => f + '.damaged-2026-01-01-000000'), ...T.backup.flatMap((b) => SECRET_FILES.map((f) => b + '/' + f)), ...T.dirs.flatMap((d) => [d, d + '/notion-token', d + '/x', d + '/brana/x', d + '/brana/leaf.key', d + '/brana/ca.key', d + '/brana/vapid.json'])];
   return probes.some((s) => re.test(s));
 }
 // ban reason or null: tool = Read | Grep | Glob, i = tool_input
@@ -291,7 +314,7 @@ export function guardReading(nastroj, i, cwd) {
 function secretInCommand(c, cwd) {
   const clean = fwd(c).normalize('NFC').replace(/["'\\]/g, '').replace(/\$\{?HOME\}?/g, fwd(HOME)).replace(/(^|[\s=:])~(?=\/|\s|$)/g, '$1' + fwd(HOME)).toLowerCase();
   // data/<secret> and the same in data-backup-*/ (new and original names); a glob that may hit one (data/z*, data/d*, data/l*, data/t*, data/k*)
-  if (/(?:^|[\s/=:])\.config\/(?:mesto|agentic)|(?:^|[\s/=:])\.(?:mesto-agentov|agentic-platform)(?:\/|\s|$)|\/notion-token(?![\w-])|(?:^|[\s/])data(?:-[\w.-]*|\.migrating[\w.-]*)?\/(?:devices\.json|lock\.json|test-key|zariadenia\.json|zamok\.json|kluc-skusky)(?![\w.-])|(?:^|[\s/])data(?:-[\w.-]*|\.migrating[\w.-]*)?\/[zkdlt][\w.-]*[*?[]|(?:^|[\s/])data-[\w.-]*[*?[]/.test(clean)) return BAN_SECRET();
+  if (/(?:^|[\s/=:])\.config\/(?:mesto|agentic)|(?:^|[\s/=:])\.(?:mesto-agentov|agentic-platform)(?:\/|\s|$)|\/notion-token(?![\w-])|(?:^|[\s/])data(?:-[\w.-]*|\.migrating[\w.-]*)?\/(?:devices\.json|lock\.json|test-key|zariadenia\.json|zamok\.json|kluc-skusky)(?:\.damaged-[\w.-]*|\.tmp)?(?![\w.-])|(?:^|[\s/])data(?:-[\w.-]*|\.migrating[\w.-]*)?\/[zkdlt][\w.-]*[*?[]|(?:^|[\s/])data-[\w.-]*[*?[]/.test(clean)) return BAN_SECRET();
   const T = secret();
   for (const d of foldersCommand(c, cwd)) {
     const a = low(path.resolve(String(d)));
@@ -358,29 +381,38 @@ function hooksFloor(P) {
 // ---------- storage ----------
 const CONV = new Map(); // id → { id, sid, floor, agent, title, parent, created, changed, context, maxTokens, status, duration, count, toolUse }
 const LIVE = new Map(); // id → { status, start, run }  (only while the server runs)
+const ACTIVE = ['running', 'pending']; // the turn is not over: the agent works, or waits for the user on a card
 const MESSAGES = new Map(); // id → [messages]  (loaded lazily)
 let always = {}; // "always allow": { "projekty/Pokus": ["Edit", "Bash:python3"] }
 
 const novId = () => 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const now = () => Date.now();
-let saveT = null;
-let sendAfterCard = (o) => sendMessage(o);
+let sendAfterCard = (o) => sendMessage(o, { fromServer: true });
 let CLOSING = false; // saveAll before the process exit: nothing is written after it (cards cancelled by dying CLIs must stay pending for the restart)
-const saveConv = () => { clearTimeout(saveT); saveT = setTimeout(() => !CLOSING && fs.writeFileSync(CONV_FILE, JSON.stringify({ conversations: [...CONV.values()] }, null, 1)), 300); };
-const saveAlways = () => fs.writeFileSync(PERMISSIONS, JSON.stringify(always, null, 2));
-const messagesT = new Map();
+let convSaver = null; // created in setAgents (CONV_FILE)
+const saveConv = () => convSaver?.later();
+const saveAlways = () => { try { writeJson(PERMISSIONS, always, { indent: 2 }); } catch (e) { console.error('permissions.json:', e.message); } };
+const saveHidden = () => { try { writeJson(HIDDEN_FILE, [...HIDDEN], { indent: 0 }); } catch (e) { console.error('hidden.json:', e.message); } };
+const messageFile = (id) => path.join(MESSAGES_DIR, id + '.json');
+const messageSavers = new Map(); // id → saver with something to write (at most 6 s behind, also while a long answer is being written)
 function saveMessages(id, immediately = false) {
-  clearTimeout(messagesT.get(id));
-  const write = () => { messagesT.delete(id); const s = MESSAGES.get(id); if (s && !CLOSING) fs.writeFileSync(path.join(MESSAGES_DIR, id + '.json'), JSON.stringify(s)); };
-  if (immediately) write(); else messagesT.set(id, setTimeout(write, 1500));
+  let w = messageSavers.get(id);
+  if (!w) { w = saver(messageFile(id), () => { const sp = MESSAGES.get(id); if (sp && !CLOSING) writeJson(messageFile(id), sp, { indent: 0 }); messageSavers.delete(id); }, { delay: 1500, max: 6000 }); messageSavers.set(id, w); }
+  if (immediately) w.now(); else w.later();
 }
 function messages(id) {
-  if (!MESSAGES.has(id)) {
-    let s = [];
-    try { s = JSON.parse(fs.readFileSync(path.join(MESSAGES_DIR, id + '.json'), 'utf8')); } catch {}
-    MESSAGES.set(id, s);
-  }
+  if (!MESSAGES.has(id)) MESSAGES.set(id, settled(readJson(messageFile(id), [], { valid: Array.isArray })));
   return MESSAGES.get(id);
+}
+// a thread read from the disk: nothing in it is being written, no step runs and no task is in progress any more (the server stopped in the middle
+// of a turn), without this the wheel in the chat would turn forever
+function settled(sp) {
+  for (const s of sp) {
+    if (s?.writing) s.writing = false;
+    if (s?.type === 'steps' && s.running) s.running = false;
+    if (s?.type === 'delegate' && s.status === 'running' && !ACTIVE.includes(LIVE.get(s.thread)?.status)) s.status = CONV.get(s.thread)?.status === 'done' ? 'done' : 'error';
+  }
+  return sp;
 }
 
 // ---------- screenshots in messages ----------
@@ -391,7 +423,7 @@ const MAX_IMAGE = 8, MAX_IMAGE_B_64 = 6_900_000; // API: at most 5 MB per image
 function saveImage(type, data) {
   const pr = TYPES_IMAGE[type]; if (!pr || typeof data !== 'string' || !data) return null;
   const name = crypto.createHash('sha1').update(data).digest('hex').slice(0, 20) + pr, s = path.join(IMAGES_DIR, name);
-  if (!fs.existsSync(s)) fs.writeFileSync(s, Buffer.from(data, 'base64'));
+  if (!fs.existsSync(s)) writeFile(s, Buffer.from(data, 'base64'), { flush: false }); // the name is a hash: half a file would stay under it for good
   return name;
 }
 export function image(name) {
@@ -415,7 +447,10 @@ function verifyImages(images) {
 // and the agent gets its path in the message (line "Priložené súbory:"), and reads it via Read. It goes neither to git nor to the brain.
 const MAX_ATTACHMENTS = 10, MARKER_ATTACHMENTS = 'Priložené súbory:';
 const idAttachments = (id) => typeof id === 'string' && /^\d{4}-\d{2}-\d{2}\/[^/\\\0]+$/.test(id) && !id.includes('..');
-const safeTitle = (n) => String(n || '').normalize('NFC').replace(/[\/\\\0\x01-\x1f:]/g, '_').replace(/\.{2,}/g, '.').replace(/^\.+/, '').trim().slice(0, 120) || 'attachment';
+export function safeTitle(n) { // at most 120 characters, only the name is cut: by the extension the agent knows how to read the file
+  const c = String(n || '').normalize('NFC').replace(/[\/\\\0\x01-\x1f:]/g, '_').replace(/\.{2,}/g, '.').replace(/^\.+/, '').trim(); if (c.length <= 120) return c || 'attachment';
+  const ext = path.extname(c).slice(0, 20); return c.slice(0, 120 - ext.length).trimEnd() + ext;
+}
 export function saveAttachment(nazov, data) {
   const day = new Date().toLocaleDateString('sv-SE'), dir = path.join(ATTACHMENTS_DIR, day); fs.mkdirSync(dir, { recursive: true });
   let name = safeTitle(nazov); const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
@@ -468,23 +503,27 @@ async function discoverModels() {
   try { return await Promise.race([q.supportedModels(), wait(20000).then(() => { throw new Error('supportedModels timeout'); })]); }
   finally { try { end?.(); q.close(); } catch {} }
 }
+let problem = () => {}; // crashes.js: list of problems for the user (server.js)
 export function setAgents(o) {
+  if (o.problem) problem = o.problem;
+  if (o.stopMs) STOP_MS = o.stopMs; if (o.quietMs) QUIET_MS = o.quietMs; // tests
   if (o.sendAfterCard) sendAfterCard = o.sendAfterCard; // tests: the message after a card from before a restart without Claude
   ({ findFloor } = o); if (o.dispatcher) dispatcher = o.dispatcher; if (o.questionChronicler) questionChronicler = o.questionChronicler; /* { verify(ulohy), context() } z dispatch.js (nástroj propose_tasks a prompt Dispečera) */ if (o.allPaths) allPaths = o.allPaths; ROOT = o.root || null; endProcess = o.end || null; emitOut = o.emit; changeLimits = o.limits; if (o.limitsStatus) limitsStatus = o.limitsStatus; DATA = o.data; WORLD_JSON = o.worldJson || null;
   CONV_FILE = path.join(DATA, 'conversations.json'); MESSAGES_DIR = path.join(DATA, 'messages'); PERMISSIONS = path.join(DATA, 'permissions.json'); IMAGES_DIR = path.join(DATA, 'images'); ATTACHMENTS_DIR = path.join(DATA, 'attachments');
   fs.mkdirSync(MESSAGES_DIR, { recursive: true }); fs.mkdirSync(IMAGES_DIR, { recursive: true }); fs.mkdirSync(ATTACHMENTS_DIR, { recursive: true });
   tidyAttachments(); setInterval(tidyAttachments, 24 * 3600e3).unref();
-  try { always = JSON.parse(fs.readFileSync(PERMISSIONS, 'utf8')); } catch { always = {}; }
-  HIDDEN_FILE = path.join(DATA, 'hidden.json'); try { HIDDEN = new Set(JSON.parse(fs.readFileSync(HIDDEN_FILE, 'utf8'))); } catch { HIDDEN = new Set(); }
+  always = readJson(PERMISSIONS, {});
+  HIDDEN_FILE = path.join(DATA, 'hidden.json'); HIDDEN = new Set(readJson(HIDDEN_FILE, [], { valid: Array.isArray }));
+  convSaver = saver(CONV_FILE, () => { if (!CLOSING) writeJson(CONV_FILE, { conversations: [...CONV.values()] }); });
   pendingCards.init({ data: DATA });
   if (!o.withoutModels) initModels({ data: DATA, cliVersion: CLAUDE_VERSION, discover: discoverModels }).then((r) => { if (r.source === 'sdk') console.log('models:', MODELS.map((m) => m.id).join(', ')); }).catch(() => {});
-  wakeups.init({ data: DATA, exists: (cid) => CONV.has(cid), wake: wakeUp });
+  wakeups.init({ data: DATA, exists: (cid) => CONV.has(cid), wake: wakeUp, failed: notWoken });
   setTimeout(afterRestart, 4000).unref(); // the conversation that requested the restart gets a message (data/restart.json)
-  if (fs.existsSync(CONV_FILE)) {
-    for (const k of JSON.parse(fs.readFileSync(CONV_FILE, 'utf8')).conversations || []) {
-      if (k.status === 'running' || k.status === 'pending') k.status = 'none'; // the server crashed during a run
-      CONV.set(k.id, k);
-    }
+  const saved = readJson(CONV_FILE, null, { valid: (v) => Array.isArray(v?.conversations) }); // null = there has never been any
+  if (saved) {
+    for (const k of saved.conversations) if (k?.id) CONV.set(k.id, k);
+    afterStop();
+    setTimeout(() => remindCopies().catch((e) => console.warn('worktree:', e.message)), 20e3).unref(); // unmerged work in own copies
     // older records have no cwd: we fill it in from the transcript (a session can be resumed only in the folder where it was created)
     const without = [...CONV.values()].filter((k) => k.sid && !k.cwd);
     if (without.length) {
@@ -517,8 +556,9 @@ function emit(e) { if (deltas.size) flushDeltas(); emitOut(e); }
 export function summary(k) {
   const z = LIVE.get(k.id);
   return { id: k.id, sid: k.sid, floor: k.floor, agent: k.agent, title: k.title, parent: k.parent, created: k.created, changed: k.changed,
-    context: k.context || 0, status: z?.status || k.status || 'none', start: z?.start || null, duration: k.duration || null, count: k.count || 0, direct: k.agent !== 'lead' && !k.parent, cwd: k.cwd ? tilde(k.cwd) : null,
+    context: k.context || 0, status: z?.status || k.status || 'none', start: z?.start || null, duration: k.duration || null, count: k.count || 0, direct: k.agent !== 'lead' && !k.parent, cwd: k.cwd ? tilde(k.cwd) : null, worktree: k.worktree ? { branch: k.worktree.branch, baseBranch: k.worktree.baseBranch || null } : null,
     model: (k.model && validModel(k.model)) || null, effort: k.effort || null, mode: k.mode || null, ultracode: !!k.ultracode, modelActual: k.modelActual || null, effortActual: k.effortActual || null,
+    background: z?.run?.resting && processes(z.run).length ? processes(z.run).map((x) => tail(x.description || x.task_type, 80)) : null, // the turn is over, a process of its CLI still runs (dev server)
     breakdown: k.breakdown || null, number: k.number || null, pinned: k.pinned || null, scheduled: !!k.scheduled || (String(k.floor).startsWith("home/") && / \d{4}-\d{2}-\d{2}$/.test(k.title || "")), app: !!z?.app, plan: z?.plan || null, // pinned = time pinned to the top; app = the CLI waits for a message from the Claude app; work plan in this run { h, n, step } (label above the agent, api.js)
     usageP: k.usage ? toPercent(k.usage) : 0, // estimated % of 5 h for the whole conversation including the team (ratio of the current window, usage.js)
     usageWindow: k.sid ? usageInWindow(k.sid) : null, // % in the current 5 h window, the same number as the Usage limit window
@@ -529,9 +569,29 @@ function setStatus(k, status) {
   const z = LIVE.get(k.id) || {}; LIVE.set(k.id, z);
   if (status === 'running' && !z.start) { z.start = now(); z.plan = null; } // a new run starts without a plan
   if (status === 'pending') { if (z.status !== 'pending') z.pendingFrom = now(); } else z.pendingFrom = null; // waiting since (sleep.js: waiting keeps the Mac awake at most 30 min)
-  z.status = status;
-  if (!['running', 'pending'].includes(status)) { k.status = status; z.start = null; saveConv(); }
+  z.status = k.status = status; saveConv(); // on the disk also while it runs: after a crash the server knows which turns were interrupted (afterStop)
+  if (!ACTIVE.includes(status)) z.start = null;
   ozvi(k);
+}
+// After the server stopped (crash, kill -9, restart) no turn runs any more. A conversation with a card that survived waits for the user again, a turn
+// that was cut off says so and ends as an error, instead of looking finished or turning its wheel forever.
+function afterStop() {
+  const waiting = new Set(); // conversations with a surviving card and their leads
+  for (const z of pendingCards.all()) {
+    const k = CONV.get(z.conv); if (!k || pendingCards.expired(z) || !cardActive(z, messages(k.id)[z.i])) continue;
+    for (let x = k; x; x = x.parent ? CONV.get(x.parent) : null) waiting.add(x.id);
+  }
+  for (const k of CONV.values()) {
+    const cut = ACTIVE.includes(k.status), app = k.waitsApp; delete k.waitsApp;
+    if (waiting.has(k.id)) k.status = 'reply';
+    else if (cut && app) { k.status = 'done'; add(k, { type: 'info', text: tl('server.send.appLost') }); } // the turn was over, only the CLI waited for the Claude app
+    else if (cut) {
+      k.status = 'error';
+      if (!k.parent) add(k, { type: 'info', text: tl('server.send.interrupted'), error: true });
+      else if (k.delegateIndex != null && CONV.has(k.parent) && messages(k.parent)[k.delegateIndex]?.type === 'delegate') edit(CONV.get(k.parent), k.delegateIndex, { status: 'error' });
+    } else continue;
+    saveConv();
+  }
 }
 const timeNow = () => new Date().toLocaleTimeString('sk-SK', { hour: '2-digit', minute: '2-digit' });
 function add(k, s) {
@@ -611,20 +671,21 @@ function writeAgent(P, c) {
   while (fs.existsSync(path.join(dir, name + '.md'))) name = `${c.k}-${n++}`;
   let md = typeof c.md === 'string' && c.md.trim().startsWith('---') ? c.md : mdAgent(c, P);
   if (name !== c.k) md = md.replace(/^name:.*$/m, `name: ${name}`);
-  fs.writeFileSync(path.join(dir, name + '.md'), md.endsWith('\n') ? md : md + '\n');
+  writeFile(path.join(dir, name + '.md'), md.endsWith('\n') ? md : md + '\n');
   return `.claude/agents/${name}.md`;
 }
 function writeToMemory(P, text) {
   const file = path.join(P.path, 'CLAUDE.md');
   const row = '- ' + text.trim().replace(/\n+/g, ' ');
-  let content = '';
-  try { content = fs.readFileSync(file, 'utf8'); } catch {}
+  let content = readIfExists(file);
   const HEADLINE = tl('prompt.notes.headline');
   if (!content) content = `# ${P.n}\n\n${HEADLINE}\n\n${row}\n`;
   else if (content.includes(HEADLINE)) content = content.replace(/\s*$/, '\n') + row + '\n';
   else content = content.replace(/\s*$/, '\n') + `\n${HEADLINE}\n\n${row}\n`;
-  fs.writeFileSync(file, content);
+  writeFile(file, content);
 }
+// '' = there is no such file yet. Any other error (rights, a disk that does not answer) stops the write: the file would be replaced by one line.
+function readIfExists(file) { try { return fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } }
 
 // ---------- where notes belong (decisions, status, TODO) by building ----------
 // Everything is in world.json: `notes` on a building (forms in build-world.js normalizeNotes) or on a floor (path of an .md file, or a folder
@@ -637,12 +698,13 @@ function writeToMemory(P, text) {
 const expand = (p) => (p && p.startsWith('~') ? path.join(HOME, p.slice(1)) : p);
 const tilde = (p) => (p && p.startsWith(HOME) ? '~' + p.slice(HOME.length) : p);
 const inside = (p, dir) => { const r = path.relative(dir, p); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
-function settingWorld() { try { return JSON.parse(fs.readFileSync(WORLD_JSON, 'utf8')); } catch { return {}; } }
+const settingWorld = () => rawSetting(WORLD_JSON).raw; // a broken world.json = its last valid content (build-world.js)
 export function floorDefaults(P) {
   const N = settingWorld(), G = N.agents || {};
   const np = (P && ((N.floors || {})[tilde(P.path)] || (P.codePath && (N.floors || {})[tilde(P.codePath)]))) || {};
   // virtual floor with its own preset (Dispatch = Opus, 2026-11-15): wins over world.json, a choice in the conversation still overrides it
-  const pv = (P && P.preset) || {};
+  const pv = (P && (P.preset || (P.sandbox && SANDBOX_PRESET))) || {}; // the Sandbox of Learn lessons: Haiku, low effort, Ask (sandbox.js)
+  if (P?.sandbox) return { model: validModel(np.model) || SANDBOX_PRESET.model, effort: validEffort(np.effort) || SANDBOX_PRESET.effort, mode: validMode(np.mode) || SANDBOX_PRESET.mode };
   return { model: validModel(pv.model) || validModel(np.model) || validModel(G.model) || PRESET.model, effort: validEffort(np.effort) || validEffort(G.effort) || PRESET.effort, mode: validMode(np.mode) || validMode(G.mode) || PRESET.mode };
 }
 const choiceConv = (k, P) => { const d = floorDefaults(P); return { model: validModel(k.model) || d.model, effort: validEffort(k.effort) || d.effort, mode: validMode(k.mode) || d.mode, ultracode: !!k.ultracode }; }; // ultracode (2026-11-18): only a conversation choice, off by default
@@ -666,6 +728,7 @@ function brainSettings(N = loadSetting(WORLD_JSON)) {
 export function noteTarget(P) {
   const cesta = nfc(P.path), N = loadSetting(WORLD_JSON), M = brainSettings(N);
   if (P.notesTarget) return P.notesTarget;
+  if (P.sandbox) return { kind: 'none' }; // Learn lessons write no notes
   const key = String(P.id).split('/')[0], B = N.buildings[key], PN = normalizeNotes(B?.notes);
   const custom = Object.entries(N.floors || {}).find(([k]) => nfc(expand(k)) === cesta)?.[1]?.notes;
   const brain = (f) => M && (inside(f, M.path) || f === M.path);
@@ -731,21 +794,20 @@ export function writeTarget(P, target = 'rule', file = '') {
 // appends a dated line to the decisions section (or at the end), creates a new file
 export function writeNote(P, abs, text) {
   const date = new Date().toLocaleDateString('sv-SE'), row = `- **${date}:** ${text.trim().replace(/\n+/g, ' ')}`;
-  let content = '';
-  try { content = fs.readFileSync(abs, 'utf8'); } catch {}
+  const content = readIfExists(abs); let fresh = '';
   if (!content) {
     fs.mkdirSync(path.dirname(abs), { recursive: true });
-    content = ['fresh', 'project'].includes(noteTarget(P).kind)
+    fresh = ['fresh', 'project'].includes(noteTarget(P).kind)
       ? tl('prompt.notes.newFile', { n: P.n, n: P.n, path: tilde(P.path), row })
       : tl('prompt.notes.bareFile', { n: P.n, row });
-    return fs.writeFileSync(abs, content);
+    return writeFile(abs, fresh);
   }
   const rows = content.split('\n'), h = rows.findIndex((r) => /^#{2,3}\s+.*(rozhodnut|Rozhodnut|decision|Decision)/.test(r));
-  if (h < 0) return fs.writeFileSync(abs, content.replace(/\s*$/, '\n') + tl('prompt.notes.section', { row }));
+  if (h < 0) return writeFile(abs, content.replace(/\s*$/, '\n') + tl('prompt.notes.section', { row }));
   let end = rows.findIndex((r, i) => i > h && /^#{1,3}\s/.test(r)); if (end < 0) end = rows.length;
   let insert = end; while (insert > h + 1 && !rows[insert - 1].trim()) insert--; // after the last non-empty line of the section
   rows.splice(insert, 0, row);
-  fs.writeFileSync(abs, rows.join('\n'));
+  writeFile(abs, rows.join('\n'));
 }
 
 // ---------- conversations: list, history, older sessions ----------
@@ -811,7 +873,14 @@ async function oldSession(id, pid) {
   const P = pid && findFloor(pid); if (!P) return null;
   return (await oldSessions(P)).find((x) => x.id === id) || null;
 }
-const running = (id) => !!LIVE.get(id)?.run;
+const running = (id) => { const r = LIVE.get(id)?.run; return !!r && !r.resting; }; // resting = the turn is over, its CLI only keeps a process in the background
+// before anything touches the session of such a conversation (editing, trash, its own copy), the CLI is closed together with the process
+async function endRest(k) {
+  const run = LIVE.get(k.id)?.run; if (!run?.resting) return;
+  run.closedImmediately = true; try { run.q?.close(); } catch {}
+  for (let t = 0; t < 100 && LIVE.get(k.id)?.run === run; t++) await wait(100);
+  if (LIVE.get(k.id)?.run === run) throw errorK(tl('server.edit.missed'), 409);
+}
 const withChildren = (k) => [k, ...[...CONV.values()].filter((x) => x.parent === k.id)];
 export async function rename({ id, floor, title, card, no, restore, keep }) {
   title = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -841,9 +910,10 @@ export async function hide({ ids = [], floor }) {
     if (String(id).startsWith('s:')) { const s = await oldSession(id, floor); if (!s) { errors.push(tl('server.conv.idNotFound', { id })); continue; } HIDDEN.add(s.sid); completed.push(id); continue; }
     const k = CONV.get(id); if (!k) { errors.push(tl('server.conv.idNotFound', { id })); continue; }
     if (withChildren(k).some((x) => running(x.id))) { errors.push(tl('server.conv.workingStop', { title: k.title })); continue; }
+    endRest(k).catch((e) => console.warn('hide:', e.message)); // nobody would see the process any more
     for (const x of withChildren(k)) { x.hidden = true; completed.push(x.id); }
   }
-  saveConv(); fs.writeFileSync(HIDDEN_FILE, JSON.stringify([...HIDDEN])); oldCache.clear();
+  saveConv(); saveHidden(); oldCache.clear();
   if (completed.length) emit({ kind: 'deleted', ids: completed });
   return { ok: !errors.length, completed, errors };
 }
@@ -892,9 +962,11 @@ export async function toTrash({ ids = [], floor }) {
       if (k.parent) { k.hidden = true; completed.push(k.id); continue; } // employee task: hide only (it is in the lead's session)
       const all = withChildren(k);
       if (all.some((x) => running(x.id))) { errors.push(tl('server.conv.workingStop', { title: k.title })); continue; }
+      await endRest(k);
       if (k.sid) transcript(k.sid);
+      for (const x of all) releaseCopy(x);
       for (const x of all) {
-        clearTimeout(messagesT.get(x.id)); messagesT.delete(x.id);
+        messageSavers.get(x.id)?.cancel(); messageSavers.delete(x.id);
         const f = path.join(MESSAGES_DIR, x.id + '.json'); if (fs.existsSync(f)) move(f, path.join(basket, 'mesto-agentov-spravy', x.id + '.json'));
         CONV.delete(x.id); MESSAGES.delete(x.id); LIVE.delete(x.id); completed.push(x.id);
       }
@@ -947,6 +1019,12 @@ async function fromTranscript(sid, P, cwd) {
   return out;
 }
 
+// read-only preview of a Claude app session (app-bridge.js): the same conversion as older sessions, paths relative to its cwd
+export async function transcriptMessages(sid, cwd) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(sid || ''))) throw errorK(tl('server.appBridge.unknown'), 404);
+  return fromTranscript(sid, { path: cwd || HOME }, cwd || undefined);
+}
+
 export async function conversationDetail(id) {
   if (id.startsWith('s:')) {
     const sid = id.slice(2), k = [...CONV.values()].find((x) => x.sid === sid);
@@ -963,7 +1041,11 @@ export async function conversationDetail(id) {
 // ---------- step descriptions ----------
 const MCP_ICONS = { notion: 'notion', github: 'github', supabase: 'supabase', figma: 'figma', 'claude-in-chrome': 'chrome', chrome: 'chrome', playwright: 'chrome', calendar: 'calendar', kalendar: 'calendar', notes: 'notes' };
 // file preview (files.js): a Read/Write/Edit/MultiEdit/NotebookEdit step carries f = absolute file path, the client makes a chip from it
-const fieldF = (n, v, cwd) => { const f = toolPath(n, v, cwd); return f ? { f } : {}; };
+// show_file (2026-12-07): sh = 1, the app puts the file into the "Files" card under the reply (also files made by a script, e.g. Word)
+const fieldF = (n, v, cwd) => {
+  if (n === 'mcp__agentic__show_file' && typeof v?.path === 'string' && v.path) return { f: path.resolve(cwd || os.homedir(), v.path.replace(/^~(?=\/|$)/, os.homedir())), sh: 1 };
+  const f = toolPath(n, v, cwd); return f ? { f } : {};
+};
 const changedFile = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return Date.now(); } };
 function toolName(n) {
   if (n === 'mcp__agentic__view_conversation') return tl('server.action.conversation');
@@ -1080,6 +1162,9 @@ function descriptionActions(nastroj, v, cesta, o) {
 }
 const isProtected = (p, cesta) => { if (!p) return false; const a = path.resolve(cesta, p); return /\/\.claude\/agents\//.test(a) || /(^|\/)CLAUDE(\.local)?\.md$/i.test(a); };
 
+// the turn ended while a card was being prepared: shown now, it would keep the conversation "waiting" for good, nobody could settle it
+const late = (run, signal) => !run.active || run.stopped || !!signal?.aborted;
+
 async function poziadaj(run, nastroj, enter, o) {
   const P = run.P;
   if (WRITE.includes(nastroj) && isProtected(enter.file_path || enter.notebook_path, P.path))
@@ -1093,6 +1178,7 @@ async function poziadaj(run, nastroj, enter, o) {
   // whom the request belongs to: the conversation where the tool appeared (lead or an employee's nested task)
   let kid = run.owner.get(o.toolUseID) || run.convTask.get(o.agentID);
   if (!kid) { await new Promise((r) => setTimeout(r, 60)); kid = run.owner.get(o.toolUseID) || run.convTask.get(o.agentID) || run.k.id; }
+  if (late(run, o.signal)) return { behavior: 'deny', message: tl('server.action.cancelled') };
   const k = CONV.get(kid) || run.k;
   if (nastroj === 'AskUserQuestion') return ask(run, k, enter, o);
   return new Promise((resolve) => {
@@ -1102,7 +1188,7 @@ async function poziadaj(run, nastroj, enter, o) {
       if (CLOSING || !PENDING.has(id)) return; // process exit: the card stays pending for the restart
       PENDING.delete(id);
       edit(k, s.i, { resolved: decision });
-      if (run.active) setStatus(k, 'running');
+      settle(run, k);
       if (vysledok.behavior === 'allow') emitTool(P, k.id, nastroj);
       if (nastroj === 'ExitPlanMode' && vysledok.behavior === 'allow') { // plan approved: continues in Ask mode (as Claude Code)
         run.q?.setPermissionMode('default').catch(() => {});
@@ -1126,8 +1212,9 @@ function ask(run, k, enter, o) {
   return new Promise((resolve) => {
     const s = add(k, { type: 'questions', id: cardId('q'), questions, status: 'proposed' });
     const done = (ans) => {
-      if (run.active && !pendingInRun(run)) setStatus(k, 'running');
-      if (!ans) return resolve({ behavior: 'deny', message: tl('prompt.deny.withoutReplies') });
+      settle(run, k);
+      // skipped or cancelled (2026-12-03): the agent must not ask again with quick_replies in this turn (buttons without context)
+      if (!ans) { if (run.turn) run.turn.questionsSkipped = true; return resolve({ behavior: 'deny', message: tl('prompt.deny.withoutReplies') }); }
       const answers = {}; questions.forEach((q, j) => { answers[q.question] = ans[j] || '(bez odpovede)'; });
       resolve({ behavior: 'allow', updatedInput: { ...enter, answers } });
     };
@@ -1136,7 +1223,10 @@ function ask(run, k, enter, o) {
     setStatus(k, 'pending');
   });
 }
-const pendingInRun = (run) => [...PENDING.values(), ...CARDS.values()].some((c) => c.run === run);
+// "Waiting for you" is decided only here (2026-12-26): a conversation waits as long as this run has an open card in this very conversation. With two cards
+// at once it still waits after the first one is settled; an employee's card does not make its lead look like waiting, nor the other way round.
+const openCards = (run, id) => [...PENDING.values(), ...CARDS.values()].filter((c) => c.run === run && c.conv === id);
+function settle(run, k) { if (run.active && ACTIVE.includes(LIVE.get(k.id)?.status)) setStatus(k, openCards(run, k.id).length ? 'pending' : 'running'); } // a finished task stays finished
 
 export function decide(id, decision, message) {
   const c = PENDING.get(id); if (!c) return decideRestored(id, decision);
@@ -1147,6 +1237,33 @@ export function decide(id, decision, message) {
     c.resolve(decision === 'always' ? 'povolené vždy' : 'povolené', { behavior: 'allow', updatedInput: c.enter });
   }
   return true;
+}
+// The title or the building of a floor changed, so its id did too: everything stored under the old one goes along (2026-12-26, before that the conversations
+// were cut off: not in the list, "The floor no longer exists", the "Always" rules gone). moves = Map(old id → new floor) from floor-moves.js.
+export function moveFloors(moves) {
+  if (!moves.size) return 0;
+  const ids = new Map([...moves].map(([from, P]) => [from, P.id])); let n = 0;
+  for (const k of CONV.values()) if (ids.has(k.floor)) { k.floor = ids.get(k.floor); n++; ozvi(k); }
+  const rulesOld = always; always = {};
+  for (const [pid, list] of Object.entries(rulesOld)) { const to = ids.get(pid) || pid; always[to] = [...new Set([...(always[to] || []), ...list])]; }
+  const once = [...ONCE]; ONCE.clear(); for (const [pid, l] of once) { const to = ids.get(pid) || pid; ONCE.set(to, [...(ONCE.get(to) || []), ...l]); }
+  const cards = [...PENDING.values(), ...CARDS.values()]; for (const c of cards) if (ids.has(c.floor)) c.floor = ids.get(c.floor);
+  for (const P of new Set([...LIVE.values(), ...cards].map((x) => x.run?.P).filter(Boolean))) { const to = moves.get(P.id); if (to) Object.assign(P, { id: to.id, n: to.n, title: to.title }); } // running turns and cards hold the floor itself
+  if ([...ids.keys()].some((x) => x in rulesOld)) saveAlways();
+  pendingCards.moveFloors(ids); wakeups.moveFloors(ids); moveScribeCards(ids);
+  sessionsCache.clear(); oldCache.clear(); saveConv();
+  console.log(`floors: ${[...ids].map(([a, b]) => `${a} → ${b}`).join(', ')}, ${n} conversations moved`);
+  return n;
+}
+// Once at start, after a backup (server.js): conversations of floors that no longer exist go where their folder says, only when it is certain.
+// world = buildWorld({ all: true }). Running it again changes nothing.
+export function adoptOrphans(world) {
+  const r = adoptions([...CONV.values()], world, (id) => !!findFloor(id), (dir) => fs.existsSync(dir));
+  const n = moveFloors(r.floors); let m = 0;
+  for (const [id, P] of r.conversations) { const k = CONV.get(id); if (k && k.floor !== P.id) { k.floor = P.id; m++; ozvi(k); } }
+  if (m) { saveConv(); sessionsCache.clear(); oldCache.clear(); }
+  if (n + m) console.log(`floors: ${n + m} conversations of floors that no longer exist found their place by the folder`);
+  return n + m;
 }
 export const rules = (pid) => always[pid] || [];
 export function cancelRule(pid, key) { always[pid] = (always[pid] || []).filter((x) => x !== key); saveAlways(); return always[pid]; }
@@ -1174,10 +1291,18 @@ function restoreCard(id) { // → null (nothing waits), { expired: true } or { z
   return { z, k, s, P };
 }
 // message to the conversation after a card from before a restart (a nested employee thread has no session of its own: its lead gets it)
+const rootOf = (k) => { while (k?.parent) k = CONV.get(k.parent); return k; };
 function continueAfterCard(k, text) {
-  let root = k; while (root?.parent) root = CONV.get(root.parent);
-  if (!root) return;
-  sendAfterCard({ id: root.id, text, when: 'next' }).catch((e) => console.warn('card after restart:', e.message));
+  const root = rootOf(k); if (!root) return;
+  sendAfterCard({ id: root.id, text, when: LIVE.get(root.id)?.run?.resting ? 'now' : 'next' }) // a click is the user's decision: like a message, it does not wait for a process in the background
+    .catch((e) => { console.warn('card after restart:', e.message); undelivered(root, text, e); });
+}
+// a message the City itself sends to an agent (restart, a settled card) did not get through: the thread says so, before it was only in the log
+const undelivered = (k, text, e) => add(k, { type: 'info', text: tl('server.send.cityFailed', { error: e.message, text: tail(text, 300) }), error: true });
+// a card from before the restart was settled without a new turn: nothing waits for the user in the conversation any more
+function restSettled(k) {
+  const left = (id) => pendingCards.all().some((z) => z.conv === id) || [...CARDS.values()].some((c) => c.conv === id && c.persist !== false);
+  for (let x = k; x; x = x.parent ? CONV.get(x.parent) : null) if (!running(x.id) && (LIVE.get(x.id)?.status || x.status) === 'reply' && !withChildren(x).some((y) => left(y.id)) && !launchCardOpen(x)) setStatus(x, 'done');
 }
 // One-time allow of exactly the same call (tool + input) approved after a restart, 2 h, without an "always" rule
 const ONCE = new Map(); // floor → [{ sig, until }]
@@ -1195,11 +1320,17 @@ function decideRestored(id, decision) { // tool approval card from before a rest
   if (r.expired) return { error: tl('server.card.expired') };
   const { z, k, s, P } = r;
   pendingCards.untrack(id);
-  if (decision === 'reject') { edit(k, s.i, { resolved: 'zamietnuté' }); return true; }
+  if (decision === 'reject') { edit(k, s.i, { resolved: 'zamietnuté' }); restSettled(k); return true; }
   if (decision === 'always' && z.key) { (always[P.id] ||= []).includes(z.key) || always[P.id].push(z.key); saveAlways(); }
-  allowOnce(P.id, z.tool, z.enter);
   edit(k, s.i, { resolved: decision === 'always' ? 'povolené vždy' : 'povolené' });
-  continueAfterCard(k, tl('prompt.card.afterRestart.tool', { tool: z.tool, input: descriptionTool(z.tool, z.enter || {}, P.path) || '' }));
+  if (z.tool === 'ExitPlanMode') { // an approved plan ends the Plan mode, as in a running turn (requestPermission)
+    const root = rootOf(k); if (root?.mode === 'plan') { root.mode = 'default'; saveConv(); ozvi(root); }
+    continueAfterCard(k, tl('prompt.card.afterRestart.plan'));
+  } else {
+    allowOnce(P.id, z.tool, z.enter);
+    continueAfterCard(k, tl('prompt.card.afterRestart.tool', { tool: z.tool, input: descriptionTool(z.tool, z.enter || {}, P.path) || '' }));
+  }
+  restSettled(k);
   return true;
 }
 // hiring, memory and questions card from before a restart: back into CARDS (decideCard settles it as usual), done() continues the conversation
@@ -1210,7 +1341,7 @@ function restoreCardInto(id) {
   const done = z.type === 'hire' ? (list) => {
     const yes = (list || []).filter((x) => x.status === 'accepted'), no = (list || []).filter((x) => x.status === 'no');
     if (yes.length) continueAfterCard(k, tl('prompt.card.afterRestart.hire', { list: yes.map((x) => tl('prompt.team.acceptedRow', { name: x.name, slug: x.file.replace(/^.*\/|\.md$/g, ''), file: x.file })).join(', '), no: no.length ? tl('prompt.team.declined', { list: no.map((x) => x.name).join(', ') }) : '' }));
-  } : z.type === 'memory' ? (yes, text) => { if (yes) continueAfterCard(k, tl('prompt.card.afterRestart.memory', { path: s.path || '', text: tail(text, 300) })); }
+  } : z.type === 'memory' ? (yes, text) => { if (yes && !s.memoryFile) continueAfterCard(k, tl('prompt.card.afterRestart.memory', { path: s.path || '', text: tail(text, 300) })); }
     : z.type === 'questions' ? (ans) => { if (ans) continueAfterCard(k, tl('prompt.card.afterRestart.questions', { answers: s.questions.map((q, j) => `- ${q.question} → ${ans[j] || '(bez odpovede)'}`).join('\n') })); }
     : () => {};
   const c = { conv: k.id, i: z.i, type: z.type, run: { P }, done, when: z.when, restored: true, ...(z.target ? { target: z.target, targetAbs: z.targetAbs } : {}) };
@@ -1232,6 +1363,21 @@ function addScribeCard(k, P, { text, file, reason }) {
   const s = add(k, { type: 'memory', id: cardId('m'), text, target: 'notes', path: cz.path, fresh: cz.fresh, description: cz.description, status: 'proposed', source: 'scribe', ...(reason ? { reason: tail(reason, 200) } : {}) });
   CARDS.set(s.id, { conv: k.id, i: s.i, type: 'memory', run: { P }, target: 'notes', targetAbs: cz.abs, persist: false, done: (yes, t) => resolveScribeCard(s.id, !!yes, t) });
   return { id: s.id, i: s.i, targetAbs: cz.abs, path: cz.path };
+}
+// Promote a memory to a rule (panel Instructions & memory, 2026-12-03): a "rule" card like propose_memory with target rule in the floor
+// lead's newest main conversation (a new one when there is none). Nobody waits on it (done does nothing), decideCard writes CLAUDE.md
+// on Add and then deletes the memory (s.memoryFile). The card is tracked (pending-cards.js), so it survives a server restart.
+export function promoteMemory(floor, file) {
+  const P = findFloor(floor); if (!P?.path) throw Object.assign(new Error(tl('server.http.unknownFloor')), { code: 404 });
+  const m = readMemory(P.path, file);
+  const text = [m.description && !m.body.startsWith(m.description) ? m.description : '', m.body].filter(Boolean).join('\n').replace(/\n{2,}/g, '\n').trim().slice(0, 1500);
+  if (!text) throw Object.assign(new Error('Empty memory'), { code: 400 });
+  let k = [...CONV.values()].filter((c) => c.floor === P.id && c.agent === 'lead' && !c.parent && !c.scheduled && !c.old).sort((x, y) => (y.changed || 0) - (x.changed || 0))[0];
+  if (!k) { k = { id: novId(), sid: null, cwd: nfc(P.path), floor: P.id, agent: 'lead', title: tail(tl('server.memory.convTitle'), 60), parent: null, created: now(), changed: now(), context: 0, status: 'none', count: 0 }; CONV.set(k.id, k); MESSAGES.set(k.id, []); saveConv(); }
+  const cz = writeTarget(P, 'rule');
+  const s = add(k, { type: 'memory', id: cardId('m'), text, target: 'rule', path: cz.path, fresh: cz.fresh, description: cz.description, status: 'proposed', source: 'memory', memoryFile: m.abs ? path.basename(m.abs) : file, reason: tail(tl('server.memory.promoteReason', { name: m.name || file }), 200) });
+  CARDS.set(s.id, { conv: k.id, i: s.i, type: 'memory', run: { P }, target: 'rule', targetAbs: cz.abs, when: now(), done: () => {} });
+  return { ok: true, conv: k.id, card: s.id };
 }
 // turn excerpt for the Scribe: messages since the start of the run (run.iOd), steps of the lead and of delegated threads
 export function turnData(k, run) {
@@ -1287,6 +1433,7 @@ export function decideCard(id, d) {
         if (c.target === 'notes') { const cz = writeTarget(P, 'notes', path.relative(noteTarget(P).folder || '/', c.targetAbs)); if (cz.error || cz.abs !== c.targetAbs) throw new Error(cz.error || tl('server.card.target')); writeNote(P, c.targetAbs, text); }
         else writeToMemory(P, text);
       } catch (e) { return { error: tl('server.card.writeFailed', { error: e.message }) }; }
+      if (s.memoryFile) { try { deleteMemory(P.path, s.memoryFile); } catch (e) { console.warn('memory promote:', e.message); } } // promoted from the panel: the rule replaces the memory
     }
     CARDS.delete(id); edit(k, s.i, { status: d.yes ? 'yes' : 'no' }); c.done(d.yes, text);
   } else if (c.type === 'deleg') { // delegation proposal (2026-11-11): Run with model and effort / Do it yourself / No
@@ -1303,6 +1450,7 @@ export function decideCard(id, d) {
   } else if (c.type === 'cap') { // per-message usage cap: Continue / Stop
     CARDS.delete(id); edit(k, s.i, { status: d.yes ? 'yes' : 'no' }); c.done(!!d.yes);
   }
+  if (c.restored) restSettled(k); // a rejected card starts no turn
   return { ok: true };
 }
 
@@ -1318,6 +1466,20 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // quick_replies: 1 to 4 buttons { label (short), text (sent on click, default = label) }; empty labels are dropped
 export const normalizeQuickReplies = (replies) => (Array.isArray(replies) ? replies : []).map((x) => ({ label: tail(x?.label, 40), text: String(x?.text || '').trim().slice(0, 2000) }))
   .filter((x) => x.label).map((x) => ({ label: x.label, text: x.text || x.label })).slice(0, 4);
+// Quick replies are offered too often (2026-12-03): when the user ignored the buttons (wrote something else instead of clicking) within their
+// last 3 messages, new buttons are refused for now. sp = conversation messages; returns true when such ignored buttons exist.
+export function repliesIgnored(sp, window = 3) {
+  const list = Array.isArray(sp) ? sp : []; let users = 0, next = null;
+  for (let i = list.length - 1; i >= 0 && users <= window; i--) {
+    const s = list[i];
+    if (s?.type === 'user') { users++; next = s; continue; }
+    if (s?.type === 'replies' && next && users <= window) {
+      const said = String(next.text || '').trim();
+      if (!(s.replies || []).some((r) => said === String(r.text || '').trim() || said === String(r.label || '').trim())) return true;
+    }
+  }
+  return false;
+}
 const cardId = (p) => p + Date.now().toString(36) + (++counter); // unique even after a server restart (cards stay in the history)
 const HOOK_TIME = 24 * 3600; // s: the card waits for a click
 
@@ -1378,6 +1540,7 @@ async function groupDelegation(run, toolUseID, signal) {
   return sk;
 }
 async function cardGroups(run, members, signal) {
+  if (late(run, signal)) return { status: 'cancelled' };
   const k = CONV.get(run.owner.get(members[0].id)) || run.k;
   const tasks = members.map(({ id, v }) => { const d = CONV.get(run.convFor.get(id)); return { id, v, d, par: paramsDelegation(run, v, d) }; });
   const first = tasks[0].par, estimates = tasks.map((u) => u.par.estimate);
@@ -1394,7 +1557,7 @@ async function cardGroups(run, members, signal) {
     signal?.addEventListener('abort', () => { if (CARDS.delete(s.id)) { edit(k, s.i, { status: 'cancelled' }); done({ status: 'cancelled' }); } });
   });
   if (r?.status === 'one') for (const u of tasks) if (u.d) setStatus(u.d, 'running'); // separate cards switch them back to "waiting"
-  if (run.active && !pendingInRun(run)) setStatus(k, 'running');
+  settle(run, k);
   return r || { status: 'cancelled' }; // stop() settles the card with false
 }
 
@@ -1409,6 +1572,7 @@ async function cardDelegation(run, enter, toolUseID, signal) {
     const r = await Promise.race([sk.result, new Promise((ok) => signal?.addEventListener('abort', () => ok({ status: 'cancelled' })))]);
     if (r.status !== 'one') return resultDelegation(run, d, k, v, r); // "One by one": continues with a separate card below
   }
+  if (late(run, signal)) return resultDelegation(run, d, k, v, { status: 'cancelled' });
   const { who, model, effort, estimate, estimatesModel, proposalModel, proposalEffort } = paramsDelegation(run, v, d);
   const s = add(k, { type: 'delegProposal', id: cardId('d'), who, title: tail(v.description || tl('server.action.taskDefault'), 70), assignment: shorten(String(v.prompt || ''), 1500),
     model, effort, proposalModel, proposalEffort, estimate, estimatesModel, inBackground: !!v.run_in_background, ...(d?.number ? { number: d.number } : {}), status: 'proposed' });
@@ -1417,7 +1581,7 @@ async function cardDelegation(run, enter, toolUseID, signal) {
     CARDS.set(s.id, { conv: k.id, i: s.i, type: 'deleg', run, done }); setStatus(k, 'pending');
     signal?.addEventListener('abort', () => { if (CARDS.delete(s.id)) { edit(k, s.i, { status: 'cancelled' }); done({ status: 'cancelled' }); } });
   });
-  if (run.active && !pendingInRun(run)) setStatus(k, 'running');
+  settle(run, k);
   return resultDelegation(run, d, k, v, r || { status: 'cancelled' });
 }
 function resultDelegation(run, d, k, v, r) {
@@ -1432,6 +1596,7 @@ function resultDelegation(run, d, k, v, r) {
 
 async function watchdogCap(run, signal) {
   if (!run.aboveCap) return {};
+  if (late(run, signal)) return ban(tl('prompt.cap.stopped'));
   const cap = settingsUsage().capMessages;
   if (run.withoutHuman) { // a scheduled task has nobody to show the card to: it stops (cap × saving-level multiplier, set at the start of the run)
     if (!run.capStopped) { run.capStopped = true; add(run.k, { type: 'info', text: tl('prompt.cap.halted', { pct: String(Math.round(toPercent(run.baseCap) * 10) / 10).replace('.', tl('server.decimal')) }), error: true }); stop(run.k.id); }
@@ -1444,7 +1609,7 @@ async function watchdogCap(run, signal) {
       CARDS.set(s.id, { conv: k.id, i: s.i, type: 'cap', run, done }); setStatus(k, 'pending');
       signal?.addEventListener('abort', () => { if (CARDS.delete(s.id)) { edit(k, s.i, { status: 'cancelled' }); done(null); } });
     });
-    if (run.active && !pendingInRun(run)) setStatus(k, 'running');
+    settle(run, k);
     if (yes) { run.cap += toUnits(cap); run.aboveCap = false; } else if (yes === false) stop(k.id);
     run.capCard = null; return yes;
   })();
@@ -1483,7 +1648,7 @@ export function newSessionCard(id, kid) {
 const launchCardOpen = (k) => messages(k.id).some((x) => (x?.type === 'newSession' || x?.type === 'app') && x.status === 'proposed');
 function settleLaunchCard(k) {
   const z = LIVE.get(k.id);
-  if (!k.launchWait || z?.run || (z?.status || k.status) !== 'reply' || launchCardOpen(k)) return;
+  if (!k.launchWait || running(k.id) || (z?.status || k.status) !== 'reply' || launchCardOpen(k)) return;
   k.launchWait = undefined; setStatus(k, 'done');
 }
 
@@ -1569,9 +1734,10 @@ function addPeer(run, p) {
 function toolsCity(run) {
   const P = run.P, k = run.k;
   const waitOnCard = (type, s, extra = {}) => new Promise((done) => {
+    if (late(run)) { edit(k, s.i, CANCEL_EDIT(type)); return done(type === 'hire' ? [] : false); }
     CARDS.set(s.id, { conv: k.id, i: s.i, type, run, done, ...extra });
     setStatus(k, 'pending');
-  }).finally(() => { if (run.active && !pendingInRun(run)) setStatus(k, 'running'); });
+  }).finally(() => settle(run, k));
   const proposeTeam = tool('propose_team',
     tl('prompt.tool.team'),
     { candidates: z.array(z.object({
@@ -1685,6 +1851,8 @@ function toolsCity(run) {
     async ({ replies }) => {
       const r = normalizeQuickReplies(replies);
       if (!r.length) return { content: [{ type: 'text', text: tl('prompt.tool.replies.empty') }], isError: true };
+      if (run?.turn?.questionsSkipped) return { content: [{ type: 'text', text: tl('prompt.tool.replies.afterSkip') }], isError: true };
+      if (repliesIgnored(messages(k.id))) return { content: [{ type: 'text', text: tl('prompt.tool.replies.ignored') }], isError: true };
       add(k, { type: 'replies', id: cardId('r'), replies: r });
       return { content: [{ type: 'text', text: tl('prompt.tool.replies.shown') }] };
     });
@@ -1760,28 +1928,36 @@ let RESTART = null;
 export const restartState = () => (RESTART ? { phase: RESTART.phase, pending: RESTART.pending, reason: RESTART.reason, from: RESTART.from, conv: RESTART.conv } : null);
 const notifyRestart = () => emit({ kind: 'control-center', restart: restartState() });
 const restartFile = () => path.join(DATA, 'restart.json');
-const waitsOnCard = (run) => [...PENDING.values(), ...CARDS.values()].some((c) => c.run === run && c.persist !== false && pendingCards.TYPES.has(c.resolve ? 'approve' : c.type)); // the card survives the restart (2026-12-01)
-const runsExcept = (run) => [...LIVE.values()].filter((z) => z.run && z.run !== run && !z.run.appPending && !waitsOnCard(z.run)).length; // a run that only waits for a message from the Claude app (2026-11-16) does not hold up the restart
+// a restart costs this run nothing: its lead stands on a card that survives the restart (2026-12-01) and no employee is working (2026-12-26, before that one
+// card anywhere in the run was enough and working employees were killed)
+const employeesWork = (run) => [...run.children].some((id) => LIVE.get(id)?.status === 'running');
+const standsOnCard = (run) => !employeesWork(run) && openCards(run, run.k.id).some((c) => c.persist !== false && pendingCards.TYPES.has(c.resolve ? 'approve' : c.type));
+// turns the restart waits for; not a run that only waits for a message from the Claude app (2026-11-16) or only keeps a process in the background
+const runsExcept = (run) => [...LIVE.values()].filter((z) => z.run && z.run !== run && !z.run.resting && !z.run.appPending && !standsOnCard(z.run)).length + PREPARING.size;
 const MAX_WAITING_REQUESTER = 90 * 1000; // the requester was told to end its turn; after that the server stops it
 
-// write everything deferred (debounce) right away, before the process ends
+// write everything deferred (debounce) right away, before the process ends (restart, SIGTERM, a crash)
 export function saveAll() {
-  if (!CONV_FILE) return;
-  flushDeltas(); clearTimeout(saveT);
-  fs.writeFileSync(CONV_FILE, JSON.stringify({ conversations: [...CONV.values()] }, null, 1));
-  for (const id of [...messagesT.keys()]) saveMessages(id, true);
+  if (!CONV_FILE || CLOSING) return;
+  try { flushDeltas(); for (const z of LIVE.values()) if (z.run) unsent(z.run, z.run.queue.splice(0), 'server.send.unsentRestart'); } // the queue lives only in memory
+  catch (e) { console.error('queue:', e.message); } // after a crash anything may be broken, the files below must be written anyway
+  convSaver.now();
+  for (const id of [...messageSavers.keys()]) saveMessages(id, true);
   CLOSING = true;
 }
+// messages the agent did not get to read: into the thread as not sent, so that the text is not lost
+function unsent(run, list, key) { for (const f of list) add(run.k, { type: 'info', text: tl(key, { text: tail(f.text || tl('server.send.attachment'), 4000) }) }); }
 
 // approval card (same as for tools: Allow / Deny; "Always" means just Allow here)
 function cardApproval(run, k, popis) {
+  if (late(run)) return Promise.resolve(false);
   return new Promise((resolve) => {
     const id = cardId('p');
     const s = add(k, { type: 'approve', id, tool: 'mcp__agentic__restart_server', key: null, ...popis });
     const vybav = (decision, vysledok) => {
       if (!PENDING.has(id)) return;
       PENDING.delete(id); edit(k, s.i, { resolved: decision });
-      if (run.active && !pendingInRun(run)) setStatus(k, 'running');
+      settle(run, k);
       resolve(vysledok.behavior === 'allow' ? true : vysledok.message || false);
     };
     PENDING.set(id, { floor: run.P.id, conv: k.id, i: s.i, resolve: vybav, enter: {}, key: null, run, persist: false }); // a restart approval makes no sense after a restart
@@ -1810,7 +1986,7 @@ async function restartServer(run, k, reason) {
     return reply(tl('prompt.restart.failed', { code: sk.code, output: sk.output.slice(-4000) }), true);
   }
   const commit = await commitNow(ROOT);
-  try { fs.writeFileSync(restartFile(), JSON.stringify({ conv: k.id, sid: k.sid, reason, time: now(), commit, selftest: sk.output.slice(-500) }, null, 1)); }
+  try { writeJson(restartFile(), { conv: k.id, sid: k.sid, reason, time: now(), commit, selftest: sk.output.slice(-500) }); }
   catch (e) { RESTART = null; notifyRestart(); return reply(tl('prompt.restart.restartJson', { error: e.message }), true); }
   RESTART.phase = 'pending'; RESTART.pending = runsExcept(run); notifyRestart();
   add(k, { type: 'info', text: tl('server.restart.passedInfo', { when: RESTART.pending ? tl('server.restart.po', { n: RESTART.pending, word: RESTART.pending === 1 ? tl('server.restart.turn1') : tl('server.restart.turn2') }) : '' }) });
@@ -1821,16 +1997,17 @@ async function restartServer(run, k, reason) {
 async function waitARestart(run) { // run = null: restart from the Settings button (no requesting conversation)
   let free = null;
   for (;;) {
-    const n = runsExcept(run);
+    const n = runsExcept(run) + (run?.active && employeesWork(run) ? 1 : 0); // also its own employees: its turn is over, but they still work
     if (n !== RESTART.pending) { RESTART.pending = n; notifyRestart(); }
     if (!n) {
-      if (!run?.active) break;
+      if (!run?.active || run.resting) break;
       free ??= now();
-      if (now() - free > MAX_WAITING_REQUESTER) { await stop(run.k.id); await new Promise((r) => setTimeout(r, 2000)); break; }
+      if (now() - free > MAX_WAITING_REQUESTER) { await stop(run.k.id, { restart: true }); await new Promise((r) => setTimeout(r, 2000)); break; }
     } else free = null;
     await new Promise((r) => setTimeout(r, 1000));
   }
   RESTART.phase = 'end'; RESTART.pending = 0; notifyRestart();
+  if (run) { const z = readJson(restartFile(), null, { backup: false }); if (z) try { writeJson(restartFile(), { ...z, time: now() }); } catch (e) { console.warn('restart.json:', e.message); } } // the time of the exit, not of the check: waiting for other turns may take longer than the 30 min of afterRestart
   console.log(`--- ${new Date().toLocaleString('sk-SK')} reštart z centrály: ${RESTART.reason}`);
   endProcess(0);
 }
@@ -1852,30 +2029,42 @@ export async function restartFromSettings() {
   return { ok: true, pending: RESTART.pending };
 }
 
-// after start: message to the conversation that requested the restart (via resume of the same session). The record is deleted at once so it does not repeat.
-// wake_when: a new turn in the waiting conversation (when 'next': if it runs right now, the message is queued)
+// wake_when: a new turn in the waiting conversation (when 'next': if it runs right now, the message is queued). An error = the wait stays and is tried
+// again (wakeups.js), the thread says why the agent is silent.
 async function wakeUp(w, reason) {
   const k = CONV.get(w.conv); if (!k) return;
   const what = [w.file && tilde(w.file), w.process && `pgrep -f "${w.process}"`].filter(Boolean).join(' + ');
-  add(k, { type: 'info', text: tl(reason === 'timeout' ? 'server.wake.timeout' : 'server.wake.done', { what }) });
+  if (!w.tries && !w.told) add(k, { type: 'info', text: tl(reason === 'timeout' ? 'server.wake.timeout' : 'server.wake.done', { what }) });
   const text = tl(reason === 'timeout' ? 'prompt.wake.timeout' : 'prompt.wake.done', { what, message: w.message });
-  await sendMessage({ id: k.id, text, when: 'next' });
+  const run = LIVE.get(k.id)?.run;
+  if (run?.resting && processes(run).length) { // a new turn would end the process the agent left running, maybe the very job it waits for: only the user may decide that (a message or the Stop button)
+    if (!w.told) { w.told = true; add(k, { type: 'info', text: tl('server.wake.postponed', { what: processes(run).map((x) => tail(x.description || x.task_type, 80)).join(', ') }) }); }
+    throw Object.assign(new Error('a process in the background still runs'), { postponed: true });
+  }
+  try { await sendMessage({ id: k.id, text, when: 'next' }, { fromServer: true }); }
+  catch (e) { if (!w.tries) add(k, { type: 'info', text: tl('server.wake.failed', { error: e.message }), error: true }); throw e; }
+}
+function notWoken(w, e) { // given up after several attempts
+  const k = CONV.get(w.conv); if (!k) return;
+  add(k, { type: 'info', text: tl('server.wake.givenUp', { error: e.message, message: w.message }), error: true });
+  if (!running(k.id)) setStatus(k, 'reply');
 }
 
+// after start: message to the conversation that requested the restart (via resume of the same session). The record is deleted at once so it does not repeat.
 async function afterRestart() {
-  let z; try { z = JSON.parse(fs.readFileSync(restartFile(), 'utf8')); } catch { return; }
+  const z = readJson(restartFile(), null, { backup: false }); if (!z) return;
   try { fs.unlinkSync(restartFile()); } catch {}
-  if (!z?.conv || now() - (z.time || 0) > 30 * 60 * 1000) return; // old record (the server was off for a long time)
+  if (!z.conv || now() - (z.time || 0) > 30 * 60 * 1000) return; // old record (the server was off for a long time)
   const k = CONV.get(z.conv); if (!k) return;
   const time = new Date(z.time).toLocaleTimeString('sk-SK', { hour: '2-digit', minute: '2-digit' });
   const text = tl('prompt.restart.message', { commit: z.commit ? tl('prompt.restart.commit', { hash: z.commit }) : tl('prompt.restart.withoutCommit'), time, reason: z.reason });
-  try { await sendMessage({ id: k.id, text }); } catch (e) { console.warn('správa po reštarte:', e.message); }
+  try { await sendMessage({ id: k.id, text, when: 'next' }, { fromServer: true }); } catch (e) { console.warn('message after the restart:', e.message); undelivered(k, text, e); if (!running(k.id)) setStatus(k, 'reply'); }
 }
 
 // ---------- prompt ----------
 // ---------- interview: older conversations, notes from the brain, git ----------
 const nfc = (x) => String(x || '').normalize('NFC');
-const date = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : '?');
+const date = (ms) => (ms ? localDay(new Date(ms)) : '?'); // local date: a session shortly after midnight belongs to that day
 // all Claude Code sessions of the floor (also those from the app), newest first. Same as the City (build-world.js): all folders
 // of the floor (`paths`, for a school subject both brain and code) with subfolders, except those belonging to another floor (longest match).
 // Each session has the `cwd` where it was created: only there it can be read and resumed.
@@ -1955,12 +2144,101 @@ const TITLE = () => tl('prompt.title');
 const TITLE_EVERY = 3;
 const withoutInstruction = (t) => String(t).replace(/\s*<mesto-pokyn>[\s\S]*?<\/mesto-pokyn>/g, ''); // the server's instruction is not shown in bubbles and overviews
 const fileChat = () => path.join(DATA, 'nastavenia-chatu.json');
-function settingsChat() { try { return { interimTitle: true, ...JSON.parse(fs.readFileSync(fileChat(), 'utf8')) }; } catch { return { interimTitle: true }; } }
+const settingsChat = () => ({ interimTitle: true, worktrees: true, ...readJson(fileChat(), {}) });
 export const namesState = () => ({ interimTitle: !!settingsChat().interimTitle });
 export function setNames({ interimTitle }) {
   if (typeof interimTitle !== 'boolean') throw errorK(tl('server.names.error'));
-  fs.writeFileSync(fileChat(), JSON.stringify({ ...settingsChat(), interimTitle }, null, 1)); return namesState();
+  writeJson(fileChat(), { ...settingsChat(), interimTitle }); return namesState();
 }
+// Own working copy (2026-12-04): a parallel conversation in the same repository gets a git worktree (server/worktrees.js). Settings window → Chat.
+export const worktreesSetting = () => ({ enabled: !!settingsChat().worktrees });
+export function setWorktreesSetting({ enabled }) {
+  if (typeof enabled !== 'boolean') throw errorK(tl('server.worktree.setting'));
+  writeJson(fileChat(), { ...settingsChat(), worktrees: enabled }); return worktreesSetting();
+}
+const PREPARING = new Set(); // conversations whose copy is being created (a second send must not start a second run)
+const STARTING = new Map(); // id → { k, P }: the copy is decided, the turn starts in a moment (LIVE does not know it yet)
+const copyLine = new Map(); // repository → the last one in its line: conversations of one repository decide one after another, so each sees those before it
+// folders inside one repository ('' = the whole of it, otherwise with a slash at the end): do two agents write to the same place?
+const overlap = (a, b) => a.startsWith(b) || b.startsWith(a);
+// Only at the first turn (no sid): a session can be resumed only in the folder where it was created, so the cwd of an existing session never changes.
+// A copy only when another conversation works in the same place of the repository (two subjects of the Brain or two packages of a monorepo do not
+// clash), and never of the Brain: its work was left in forgotten copies (2026-12-05), the notes belong into the one Brain.
+async function ownCopyIfNeeded(k, P) {
+  if (!settingsChat().worktrees || k.sid || k.parent || k.worktree || P.virtual || !k.cwd) return;
+  const here = nfc(k.cwd), mine = await repoOf(here).catch(() => null); if (!mine || inBrain(here, mine.top)) return;
+  const before = copyLine.get(mine.top), me = (async () => { await before; await decideCopy(k, P, here, mine); })();
+  copyLine.set(mine.top, me);
+  try { await me; } finally { if (copyLine.get(mine.top) === me) copyLine.delete(mine.top); }
+}
+function inBrain(dir, top) { const M = brainSettings(); return !!M && (dir === M.path || inside(dir, M.path) || sameDir(top, M.path)); }
+async function decideCopy(k, P, here, mine) { // never throws, the next one in the line waits for it
+  try {
+    const others = [...[...LIVE.values()].map((z) => z.run).filter((r) => r?.k && !r.k.parent && !r.resting), ...STARTING.values()].filter((o) => o.k.id !== k.id);
+    let clash = false;
+    for (const o of others) {
+      const copy = o.k.worktree, dirs = [o.k.cwd, ...(o.P.paths?.length ? o.P.paths : [o.P.path])].filter((x) => x && !(copy && nfc(x).startsWith(nfc(copy.repo)))); // one with its own copy does not write into the main folder
+      for (const d of new Set(dirs.map(nfc))) { const r = await repoOf(d).catch(() => null); if (r && r.top === mine.top && overlap(r.under, mine.under)) { clash = true; break; } }
+      if (clash) break;
+    }
+    if (clash) {
+      const w = await createWorktree(here, { id: k.id });
+      k.worktree = { path: w.path, branch: w.branch, base: w.base, baseBranch: w.baseBranch, repo: w.repo, under: w.under, from: here };
+      k.cwd = nfc(w.cwd); k.baseHead = w.base; saveConv();
+      add(k, { type: 'info', text: tl('server.worktree.created', { branch: w.branch }) });
+    }
+  } catch (e) { console.warn('worktree:', e.message); add(k, { type: 'info', text: tl('server.worktree.failed', { error: e.message }) }); }
+  STARTING.set(k.id, { k, P });
+}
+// Work that exists only in an own copy is easy to forget (11 copies of the Brain, two with notes missing in it): the thread says so after the turn and
+// the conversation waits for the user. At server start again, at most once a week for the same state.
+async function remindCopy(k, atStart = false) {
+  const w = k.worktree; if (!w?.path) return;
+  const st = await worktreeState(w); if (!st.exists || k.worktree !== w || running(k.id)) return;
+  if (!st.dirty && !st.ahead) { if (w.told) { delete w.told; saveConv(); } return; }
+  const what = `${st.ahead}/${st.dirty}`; if (w.told?.what === what && !(atStart && now() - w.told.when > 7 * 864e5)) return;
+  w.told = { what, when: now() };
+  add(k, { type: 'info', text: tl('server.worktree.unmerged', { branch: w.branch, ahead: st.ahead, dirty: st.dirty }) });
+  if (['done', 'none'].includes(LIVE.get(k.id)?.status || k.status)) setStatus(k, 'reply');
+}
+async function remindCopies() {
+  const mine = [...CONV.values()].filter((k) => k.worktree && !k.parent && !k.hidden);
+  for (const k of mine) await remindCopy(k, true).catch((e) => console.warn('worktree:', e.message));
+  for (const p of orphanWorktrees(mine.map((k) => k.worktree.path))) { // no thread to say it in (the conversation is hidden or gone): the log and the list of problems, nothing is deleted
+    const st = await orphanState(p).catch(() => null); if (st && !st.dirty && !st.ahead) continue;
+    problem({ kind: 'copy', file: path.basename(p), error: st ? `unmerged work without a conversation: ${st.ahead} commits, ${st.dirty} uncommitted files` : 'the state cannot be read' });
+    console.warn('worktree without a conversation (not deleted):', p);
+  }
+}
+function copyOf(id) {
+  const k = CONV.get(id); if (!k) throw errorK(tl('server.conv.notFound'), 404);
+  if (!k.worktree) throw errorK(tl('server.worktree.none'), 409);
+  if (running(k.id) || PREPARING.has(k.id) || REWINDING.has(k.id)) throw errorK(tl('server.worktree.running'), 409);
+  return k;
+}
+export async function convWorktree({ id }) {
+  const k = CONV.get(id); if (!k) throw errorK(tl('server.conv.notFound'), 404);
+  if (!k.worktree) return { worktree: null };
+  const { branch, baseBranch, path: p } = k.worktree;
+  return { worktree: { branch, baseBranch, path: tilde(p), ...(await worktreeState(k.worktree)) } };
+}
+// Merge keeps the copy (and the branch): the session continues in the same cwd, no lost context. The copy goes away with Discard or with trashing the conversation.
+export async function convWorktreeMerge({ id }) {
+  const k = copyOf(id);
+  try { const r = await mergeWorktree(k.worktree, { message: tl('server.worktree.commit', { title: k.title }), isSecret: isSecretPath }); add(k, { type: 'info', text: tl(r.merged ? 'server.worktree.merged' : 'server.worktree.nothing', { branch: k.worktree.branch, base: k.worktree.baseBranch || 'HEAD' }) }); saveConv(); return { ...r, ...(await convWorktree({ id })) }; }
+  catch (e) { throw errorK(tl('server.worktree.mergeFailed', { error: e.message }), e.code === 404 ? 404 : 409); }
+}
+// Discard: copy and branch removed, the thread stays but the next message starts a new session in the original folder (the old session lived in the removed copy).
+export async function convWorktreeDiscard({ id }) {
+  const k = copyOf(id); await endRest(k);
+  try { await removeWorktree(k.worktree, { force: true }); } catch (e) { throw errorK(tl('server.worktree.discardFailed', { error: e.message }), 500); }
+  const from = k.worktree.from || findFloor(k.floor)?.path;
+  delete k.worktree; if (from) k.cwd = from; k.sid = null; k.baseHead = null; delete k.resumeAt;
+  add(k, { type: 'info', text: tl('server.worktree.discarded') }); saveConv(); ozvi(k);
+  return { conv: summary(k) };
+}
+const releaseCopy = (k) => { if (k.worktree) releaseIfSafe(k.worktree).catch((e) => console.warn('worktree:', e.message)); };
+
 function instructionTitle(k, P, text, afterEnd) { // returns the instruction text for this message, or ''
   if (k.titleProposal === 'change') k.titleProposal = 'done'; // the prompt applies only in the turn in which it came
   if (k.titleProposal !== 'done' || k.titleManual || k.parent || k.scheduled || afterEnd || String(text).startsWith('/')) return '';
@@ -2002,7 +2280,9 @@ async function promptPre(P, k) {
 const modelContext = (model) => (/\[1m\]|opus-(4-[6-9]|5)|sonnet-(4-6|5)|fable|mythos|haiku-5/.test(model || '') ? 1_000_000 : 200_000);
 
 // afterEnd (server only, e.g. sorting.js): called after the turn ends with { status, text } (conversation status, last reply)
-export async function sendMessage({ id, floor, agent = 'lead', text, images, attachments, model, effort, mode, ultracode, afterEnd, title, titleTemp, when, deliberate, subfolder }) {
+// fromServer (second argument, so that a request from the browser cannot set it): a message of the City itself (after a restart, wake_when, a settled card).
+// The warning about an expensive continuation is a question for the user, here nobody would answer it and the message was lost (14 times until 2026-12-25).
+export async function sendMessage({ id, floor, agent = 'lead', text, images, attachments, model, effort, mode, ultracode, afterEnd, title, titleTemp, when, deliberate, subfolder }, { fromServer = false } = {}) {
   text = String(text || '').trim();
   const obr = verifyImages(images), pr = verifyAttachments(attachments);
   if (!text && !obr.length && !pr.length) throw Object.assign(new Error(tl('server.edit.blank')), { code: 400 });
@@ -2037,9 +2317,10 @@ export async function sendMessage({ id, floor, agent = 'lead', text, images, att
     if (typeof afterEnd === 'function') k.scheduled = true; // run of a scheduled server task (agentRun): the hook may have a stricter writeOnlyRun
     CONV.set(k.id, k); MESSAGES.set(k.id, []); saveConv();
   }
+  if (REWINDING.has(k.id)) throw Object.assign(new Error(tl('server.rewind.inProgress')), { code: 409 }); // files or the thread are going back right now
   const bezici = LIVE.get(k.id)?.run;
   // during a run only from the app (when 'next' / 'now'), scheduled server tasks (afterEnd) get 409 as before
-  if (bezici && (!['next', 'now'].includes(when) || afterEnd)) throw Object.assign(new Error(tl('server.send.working')), { code: 409 });
+  if (bezici && !bezici.resting && (!['next', 'now'].includes(when) || afterEnd)) throw Object.assign(new Error(tl('server.send.working')), { code: 409 });
   if (validModel(model)) k.model = validModel(model); // the choice applies to this conversation until you change it
   if (validEffort(effort)) k.effort = effort;
   if (validMode(mode)) k.mode = mode;
@@ -2047,18 +2328,32 @@ export async function sendMessage({ id, floor, agent = 'lead', text, images, att
     k.ultracode = ultracode; saveConv();
     if (bezici?.q?.applyFlagSettings) Promise.resolve().then(() => bezici.q.applyFlagSettings({ ultracode })).catch((e) => console.error('ultracode za behu:', e.message));
   }
-  if (bezici) { queueToQueue(bezici, text, obr, pr, when === 'now'); return summary(k); }
-  if (k.sid && !afterEnd && !text.startsWith('/')) expensiveContinuation(k, deliberate === true);
+  if (k.sid && !afterEnd && !fromServer && !text.startsWith('/') && (!bezici || bezici.resting)) expensiveContinuation(k, deliberate === true);
+  if (bezici) { queueToQueue(bezici, text, obr, pr, when === 'now' || (bezici.resting && !fromServer)); return summary(k); } // resting: the CLI kept only by a process in the background is closed and the user's message starts a new turn at once
   const P = findFloor(k.floor); if (!P) throw Object.assign(new Error(tl('server.send.floorMissing')), { code: 404 });
-  startTurn(k, P, text, obr, pr, typeof afterEnd === 'function' ? afterEnd : null); // runs in the background
+  if (PREPARING.has(k.id)) throw Object.assign(new Error(tl('server.send.working')), { code: 409 });
+  if (typeof afterEnd !== 'function' && !k.sid && !k.worktree) { PREPARING.add(k.id); try { await ownCopyIfNeeded(k, P); } finally { PREPARING.delete(k.id); STARTING.delete(k.id); } }
+  launch(k, P, text, obr, pr, typeof afterEnd === 'function' ? afterEnd : null); // runs in the background
   return summary(k);
+}
+// Starts a turn and answers for it: an error outside startTurn's own try (a full disk, a bug) would end as an unhandled rejection and the conversation
+// would look like working until the next restart.
+function launch(k, P, text, obr, pr, afterEnd = null, o = {}) {
+  let told = false; const end = afterEnd && ((r) => { told = true; afterEnd(r); });
+  startTurn(k, P, text, obr, pr, end, o).catch((e) => {
+    console.error('turn:', e);
+    const z = LIVE.get(k.id); if (z?.run) { z.run.active = false; try { z.run.q?.close(); } catch {} z.run = null; }
+    try { add(k, { type: 'info', text: `⚠️ ${e.message}`, error: true }); setStatus(k, 'error'); } catch (x) { console.error('turn:', x.message); }
+    if (end && !told) try { end({ status: 'error', text: '' }); } catch (x) { console.error('afterEnd:', x); }
+  });
 }
 
 // Editing a sent message (2026-11-16), as on claude.ai: everything from the edited message on disappears from the thread and from the agent's
 // context and a new turn goes with the edited text. The session is resumed up to the entry right before that message (resumeSessionAt =
 // the message's parentUuid in the JSONL). The CLI writes a new branch into the same file (the sid stays), the old continuation stays in it
 // as a dead branch; getSessionMessages and further resumes follow the parentUuid chain from the newest leaf. The first message
-// of a session has no parent: a new session starts and the old one is hidden in the City (the file stays). File changes are not reverted.
+// of a session has no parent: a new session starts and the old one is hidden in the City (the file stays). With files: true (2026-12-03) the files
+// the agent changed through Edit/Write since that message are reverted too (rewindAt, file checkpointing).
 const textUzivatela = (content) => {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content) || content.some((b) => b.type === 'tool_result')) return null;
@@ -2084,9 +2379,12 @@ async function pointAgoMessage(k, P, sp, i) {
   if (!z) throw errorK(tl('server.edit.notFound'), 409);
   return z.parentUuid || null; // null = first message of the session
 }
-export async function editMessage({ id, i, text }) {
+export async function editMessage({ id, i, text, files = false }) {
   const k = CONV.get(id); if (!k) throw errorK(tl('server.conv.notFound'), 404);
   if (k.parent) throw errorK(tl('server.edit.task'));
+  return exclusively(k, () => editNow(k, { i, text, files }));
+}
+async function editNow(k, { i, text, files }) {
   // editing during a run (2026-11-18): we stop the agent and drop messages waiting in the queue (everything after the edited message disappears anyway)
   if (withChildren(k).some((x) => running(x.id))) {
     const run = LIVE.get(k.id)?.run; if (run) run.queue.splice(0);
@@ -2094,6 +2392,7 @@ export async function editMessage({ id, i, text }) {
     for (let t = 0; t < 60 && withChildren(k).some((x) => running(x.id)); t++) await new Promise((r) => setTimeout(r, 150));
     if (withChildren(k).some((x) => running(x.id))) throw errorK(tl('server.edit.missed'), 409);
   }
+  await endRest(k);
   const P = findFloor(k.floor); if (!P) throw errorK(tl('server.send.floorMissing'), 404);
   const sp = messages(k.id), idx = Number(i), s = sp[idx];
   if (!Number.isInteger(idx) || s?.type !== 'user' || s.fromLead) throw errorK(tl('server.edit.onlyYour'));
@@ -2107,19 +2406,83 @@ export async function editMessage({ id, i, text }) {
   const error = (s.images?.length || 0) + (s.attachments?.length || 0) - obr.length - pr.length;
   const resumeAt = k.sid ? await pointAgoMessage(k, P, sp, idx) : null;
   if (running(k.id)) throw errorK(tl('server.edit.stopAgent'), 409); // meanwhile (await) a turn may have started
-  // employee threads from the removed part get hidden (they are in the removed branch of the session)
-  const children = sp.slice(idx).filter((x) => x.type === 'delegate' && x.thread && CONV.get(x.thread)?.parent === k.id).map((x) => x.thread);
-  for (const d of children) CONV.get(d).hidden = true;
-  if (!resumeAt && k.sid) { HIDDEN.add(k.sid); fs.writeFileSync(HIDDEN_FILE, JSON.stringify([...HIDDEN])); oldCache.clear(); sessionsCache.clear(); k.sid = null; k.renameAfterSid = true; }
-  sp.length = idx;
-  k.count = sp.filter((x) => x.type === 'user' || x.type === 'assistant').length; k.context = 0; delete k.breakdown; delete k.deliberateContext;
-  saveMessages(k.id, true); saveConv();
-  emit({ kind: 'trimmed', id: k.id, from: idx });
-  if (children.length) emit({ kind: 'deleted', ids: children });
-  startTurn(k, P, text, obr, pr, null, { resumeAt }); // runs in the background (adds the message to the thread right away, synchronously)
+  if (files) await rewindAt(k, P, s.uuid);
+  if (running(k.id)) throw errorK(tl('server.edit.stopAgent'), 409); // once more after the rewind: two turns in one conversation would overwrite each other
+  trimThread(k, sp, idx, resumeAt);
+  launch(k, P, text, obr, pr, null, { resumeAt }); // runs in the background (adds the message to the thread right away, synchronously)
   if (error > 0) add(k, { type: 'info', text: tl('server.send.attachmentsError', { what: error === 1 ? tl('server.send.attachmentOne') : tl('server.send.attachmentsMore', { n: error }) }) });
   return summary(k);
 }
+
+// Rewind (2026-12-03), like /rewind in Claude Code: the thread and the session go back to before a chosen message of yours and, with
+// files: true, the files the agent changed since then through Edit/Write (file checkpointing, enableFileCheckpointing in startTurn).
+// rewindFiles is a method of a live query, so a short query resumes the session with an input that sends nothing (no turn, no tokens,
+// ~0.2 s), asks the CLI and closes. Changes made through Bash or git are not in the checkpoint. Not while a turn runs (409).
+// The next message continues from the branch point (k.resumeAt goes to startTurn as resumeSessionAt), the old continuation
+// stays in the JSONL as a dead branch, as with editing.
+function trimThread(k, sp, idx, resumeAt) { // shared by editMessage and rewind
+  // employee threads from the removed part get hidden (they are in the removed branch of the session)
+  const children = sp.slice(idx).filter((x) => x.type === 'delegate' && x.thread && CONV.get(x.thread)?.parent === k.id).map((x) => x.thread);
+  for (const d of children) CONV.get(d).hidden = true;
+  if (!resumeAt && k.sid) { HIDDEN.add(k.sid); saveHidden(); oldCache.clear(); sessionsCache.clear(); k.sid = null; k.renameAfterSid = true; }
+  sp.length = idx;
+  k.count = sp.filter((x) => x.type === 'user' || x.type === 'assistant').length; k.context = 0; delete k.breakdown; delete k.deliberateContext; delete k.resumeAt;
+  saveMessages(k.id, true); saveConv();
+  emit({ kind: 'trimmed', id: k.id, from: idx });
+  if (children.length) emit({ kind: 'deleted', ids: children });
+}
+const REWINDING = new Set(); // conversations whose thread or files are going back right now (editing, rewind and its preview): no turn may start (sendMessage)
+async function exclusively(k, f) {
+  if (REWINDING.has(k.id)) throw errorK(tl('server.rewind.running'), 409);
+  REWINDING.add(k.id); try { return await f(); } finally { REWINDING.delete(k.id); }
+}
+const rewindFilesAt = (k, P, uuid, dryRun) => rewindCore({ query, sid: k.sid, uuid, cwd: k.cwd || P.path, dryRun, options: { pathToClaudeCodeExecutable: CLAUDE_BIN, env: cleanEnv() }, noCheckpoint: tl('server.rewind.noCheckpoint'), timeoutText: tl('server.rewind.timeout') });
+async function rewindAt(k, P, uuid) { // real file rewind before trimming, an error stops everything (nothing was trimmed yet)
+  const r = await rewindFilesAt(k, P, uuid, false);
+  if (!r.canRewind) throw errorK(tl('server.rewind.failed', { error: r.error || '' }), 409);
+  return r;
+}
+function rewindTarget(id, i) {
+  const k = CONV.get(id); if (!k) throw errorK(tl('server.conv.notFound'), 404);
+  if (k.parent) throw errorK(tl('server.edit.task'));
+  if (withChildren(k).some((x) => running(x.id)) || REWINDING.has(k.id)) throw errorK(tl('server.rewind.running'), 409);
+  const P = findFloor(k.floor); if (!P) throw errorK(tl('server.send.floorMissing'), 404);
+  const sp = messages(k.id), idx = Number(i), s = sp[idx];
+  if (!Number.isInteger(idx) || s?.type !== 'user' || s.fromLead) throw errorK(tl('server.edit.onlyYour'));
+  return { k, P, sp, idx, s };
+}
+// what a rewind to message i would change (dryRun): files with ~ paths and line counts; canRewind false = no checkpoint (an older message)
+export async function rewindPreview({ id, i }) {
+  const { k, P, s } = rewindTarget(id, i);
+  const r = await exclusively(k, () => rewindFilesAt(k, P, s.uuid, true)).catch((e) => ({ canRewind: false, error: e.message }));
+  const p = previewShape(r, tilde);
+  if (!p.canRewind && !p.error) p.error = tl('server.rewind.noCheckpoint');
+  return p;
+}
+// "Rewind here": files (files: true) and the thread go back to before message i, no new turn; the app puts the text into the field
+export async function rewind({ id, i, files = true }) {
+  const { k, P, sp, idx, s } = rewindTarget(id, i);
+  return exclusively(k, async () => {
+    await endRest(k);
+    const resumeAt = k.sid ? await pointAgoMessage(k, P, sp, idx) : null;
+    if (running(k.id)) throw errorK(tl('server.rewind.running'), 409);
+    const r = files ? await rewindAt(k, P, s.uuid) : null;
+    if (running(k.id)) throw errorK(tl('server.rewind.running'), 409);
+    trimThread(k, sp, idx, resumeAt);
+    if (resumeAt) k.resumeAt = resumeAt; // the next message continues from here (startTurn)
+    saveConv(); ozvi(k);
+    return { conv: summary(k), text: s.text || '', skipped: r?.skippedLinks || 0 };
+  });
+}
+
+// Changes in the chat (2026-12-03): changed files of the conversation folder and the diff of one, read-only (diff-review.js)
+function reviewTarget(id) {
+  const k = CONV.get(id); if (!k) throw errorK(tl('server.conv.notFound'), 404);
+  const P = findFloor(k.floor); if (!P?.path) throw errorK(tl('server.send.floorMissing'), 404);
+  return { dir: k.cwd || P.path, baseHead: k.baseHead || null };
+}
+export async function convChanges({ id, scope }) { const { dir, baseHead } = reviewTarget(id); return reviewState(dir, { baseHead, scope, isSecret: isSecretPath }); }
+export async function convDiff({ id, file, scope }) { const { dir, baseHead } = reviewTarget(id); return reviewDiff(dir, file, { baseHead, scope, isSecret: isSecretPath }); }
 
 // Before sending into an existing conversation (2026-11-11): when the cache expired (idle above idleMin, the lead's cache
 // lives 1 h) or the context is above the threshold, the server returns 428 with a warning and the app offers "Send anyway" (deliberately)
@@ -2136,8 +2499,11 @@ function expensiveContinuation(k, deliberate) {
 }
 
 async function startTurn(k, P, text, obr = [], pr = [], afterEnd = null, { resumeAt = null } = {}) { // resumeAt: editing a message (editMessage)
+  if (!resumeAt && k.resumeAt && k.sid) resumeAt = k.resumeAt; // after "Rewind here" (rewind) the first next message continues from the branch point
+  delete k.resumeAt;
   const run = { k, P, active: true, q: null, owner: new Map(), convTask: new Map(), convFor: new Map([[null, k.id]]), steps: new Map(), streamed: new Set(), open: new Map(), todo: new Map(), children: new Set(), maxTokens: k.maxTokens || 0, model: null,
     queue: [], cancelled: new Set(), consumed: new Set(), // messages during a run (queueToQueue)
+    bg: [], resting: false, // live background tasks of the CLI (event background_tasks_changed); resting = the turn is over, only a process of its CLI still runs
     seen: new Map(), turn: { lead: 0, team: 0 }, aboveCap: false, withoutHuman: !!afterEnd, // turn usage (tallyCall)
     // group delegation card (groupDelegation): Agent calls by message.id and the end of the streamed message
     groupFor: new Map(), groups: new Map(), grpCards: new Map(), msgPre: new Map(), streamMessage: new Set(), doneMessage: new Set() };
@@ -2147,9 +2513,10 @@ async function startTurn(k, P, text, obr = [], pr = [], afterEnd = null, { resum
   run.iOd = messages(k.id).length; // start of the turn for the Scribe (turnData)
   add(k, { ...messageMe(text, obr, pr), uuid: uuidMe });
   const instruction = resumeAt ? '' : instructionTitle(k, P, text, afterEnd); // running title (TITLE_EVERY)
+  if (!k.sid && !k.parent && !k.baseHead) headOf(k.cwd || P.path).then((h) => { if (h) { k.baseHead = h; saveConv(); } }); // Changes since the conversation started (diff-review.js)
   if (!k.sid) add(k, { type: 'info', text: tl('server.send.newSession', { where: tilde(k.cwd || P.path), agent: k.agent !== 'lead' ? ` · --agent ${k.agent}` : '' }) });
   setStatus(k, 'running');
-  const t0 = now();
+  let t0 = now();
   // Input is a queue: the first message followed by messages the user sends during the run (priority 'next', the CLI inserts them after
   // the current tool finishes). The input is closed only after the result, when no sent message is waiting anymore (2026-11-11).
   const onSend = []; let alarm = null, end = false, guard = null;
@@ -2157,18 +2524,18 @@ async function startTurn(k, P, text, obr = [], pr = [], afterEnd = null, { resum
   // Waiting for a message from the Claude app (2026-11-16): after the result we do not close the input, the CLI stays alive (the session is in ListAgents and receives
   // the message from the app session as a new turn). Ends with a reply from the app, the "No" card, a stop or after WAITING_APP since the last activity.
   run.waitOnApp = () => {
-    run.appPending = true; clearTimeout(run.appTime);
+    run.appPending = true; k.waitsApp = true; saveConv(); clearTimeout(run.appTime); // waitsApp: after a restart the server knows this turn was over (afterStop)
     run.appTime = setTimeout(() => {
       if (!run.appPending) return;
       run.endWaitingApp(); add(k, { type: 'info', text: tl('server.send.appNoAnswer') });
-      endInput();
+      over();
     }, WAITING_APP);
     const zz = LIVE.get(k.id); if (zz) { zz.app = true; ozvi(k); }
   };
   run.endWaitingApp = () => {
-    clearTimeout(run.appTime); const was = run.appPending; run.appPending = false; run.pendingApp = false;
+    clearTimeout(run.appTime); const was = run.appPending; run.appPending = false; run.pendingApp = false; delete k.waitsApp;
     const zz = LIVE.get(k.id); if (zz?.app) { zz.app = false; ozvi(k); }
-    if (was && !run.queue.some((f) => !f.afterRun)) endInput(); // nobody sent anything else: no need to keep the CLI
+    if (was && !run.queue.some((f) => !f.afterRun)) over(); // nobody sent anything else: no need to keep the CLI
   };
   run.insert = (m) => { onSend.push(m); alarm?.(); };
   const enter = (async function* () {
@@ -2180,17 +2547,62 @@ async function startTurn(k, P, text, obr = [], pr = [], afterEnd = null, { resum
     }
   })();
   const anythingPending = () => run.queue.some((f) => !f.afterRun) || [...run.cancelled].some((u) => !run.consumed.has(u));
+  // The turn as the user sees it is over: duration, state, message for the scheduler, Scribe. Called once per turn, when the CLI ends or when it only
+  // stays because of a process in the background (rest).
+  const turnOver = (error) => {
+    k.endTurn = now(); k.duration = now() - t0;
+    if (error && !run.stopped) add(k, { type: 'info', text: `⚠️ ${error}`, error: true });
+    if (run.stopped) add(k, { type: 'info', text: tl('server.send.stopped') });
+    const last = messages(k.id).filter((s) => s.type === 'assistant').at(-1);
+    const asks = !afterEnd && !k.scheduled && last && /\?[\s*_)"“”»]*$/.test(last.text) && !isOffer(last.text) && last.i > messages(k.id).length - 3;
+    const cardWaits = !afterEnd && launchCardOpen(k); // run_in_new_session / run_in_claude_app card not clicked yet: waits for the user (2026-11-30)
+    const status = run.error || (error && !run.stopped) ? 'error' : run.stopped ? 'none' : asks || cardWaits ? 'reply' : 'done';
+    k.launchWait = status === 'reply' && cardWaits && !asks ? true : undefined;
+    setStatus(k, status);
+    saveMessages(k.id, true); for (const kid of run.children) saveMessages(kid, true);
+    if (afterEnd) { try { afterEnd({ status, text: last?.text || '' }); } catch (e) { console.error('afterEnd:', e); } }
+    // Scribe after a turn (2026-11-25): only the lead of a floor with notes, not delegated threads, virtual floors, scheduled runs, an error or a stop
+    else if (!k.parent && k.agent === 'lead' && !P.virtual && !k.scheduled && !run.stopped && status !== 'error') scribeAfterTurn(k, P, run);
+  };
+  // The turn is over and nothing else goes into this CLI: the input is closed and it ends. When the agent left a process running (dev server, a long build),
+  // the CLI stays with it, but for the user the turn is over: done, the notification comes, a new message goes at once and a restart does not wait
+  // (2026-12-26). The input stays open then: when the process ends, the CLI starts a turn by itself, and with a closed input it denies every tool in it
+  // and the agent says that the user did (cards and guards have no way back to the CLI).
+  const over = () => {
+    if (run.resting && processes(run).length) return;
+    if (!run.active || run.stopped || !run.betweenTurns || !run.bg.length) return endInput(); // whatever still runs in the background, its turn will need the input
+    if (processes(run).length && (run.withoutHuman || run.queue.length)) { run.closedImmediately = true; endInput(); try { run.q?.close(); } catch {} return; } // a scheduled task: nobody will use its process; a message the CLI has not read: it goes as the next turn
+    clearTimeout(run.restTime); run.restTime = setTimeout(() => { // something forgotten in the background
+      if (!run.active || !run.betweenTurns) return;
+      if (run.resting) add(k, { type: 'info', text: tl('server.send.backgroundTimeout') });
+      run.closedImmediately = true; try { run.q?.close(); } catch {}
+    }, MAX_REST); run.restTime.unref?.();
+    if (!processes(run).length) return; // a workflow still works: the turn goes on
+    run.resting = true; turnOver(null);
+    const what = processes(run).map((x) => tail(x.description || x.task_type, 80)).join(', ');
+    if (run.told !== what) { run.told = what; add(k, { type: 'info', text: tl('server.send.background', { what }) }); }
+    if (k.worktree) remindCopy(k).catch((e) => console.warn('worktree:', e.message));
+  };
+  // The last process has ended: the CLI usually starts a turn about it at once (system/init), otherwise it is closed. Once the turn has begun, nothing
+  // closes its input, the first word of the model may take minutes (a large context whose cache has expired).
+  let begun = false;
+  const quiet = () => { clearTimeout(guard); if (!begun && !processes(run).length) guard = setTimeout(over, QUIET_MS); };
+  const awake = () => { clearTimeout(run.restTime); run.resting = false; run.error = false; t0 = now(); run.iOd = messages(k.id).length; setStatus(k, 'running'); }; // the process finished and the CLI started a turn about it
   let error = null;
   const choice = choiceConv(k, P); k.effortActual = choice.effort; run.effort = choice.effort;
   try {
+    const append = (await promptPre(P, k)) + (k.worktree ? tl('prompt.worktree', { branch: k.worktree.branch, main: tilde(k.worktree.from || k.worktree.repo) }) : '');
+    if (run.stopped) throw new Error('stopped'); // Stop while the instructions were being put together: nothing is started
     run.q = query({
       prompt: enter,
       options: {
         cwd: k.cwd || P.path, resume: k.sid || undefined, ...(resumeAt && k.sid ? { resumeSessionAt: resumeAt } : {}), pathToClaudeCodeExecutable: CLAUDE_BIN, env: cleanEnv(),
         model: choice.model, effort: choice.effort, settings: { ultracode: choice.ultracode }, // with resume the setting does not carry over, it is sent every turn
-        additionalDirectories: [...new Set([P.path, ...(P.paths || [])])].filter((x) => nfc(x) !== nfc(k.cwd || P.path)), // school subject: brain and code of tasks; nested project: the whole floor too
+        additionalDirectories: [...new Set([P.path, ...(P.paths || [])])].filter((x) => nfc(x) !== nfc(k.cwd || P.path) && !(k.worktree && nfc(x).startsWith(nfc(k.worktree.repo)))), // an own copy: the main folder of the repo is not added (the agent would write past the copy) // school subject: brain and code of tasks; nested project: the whole floor too
         settingSources: ['user', 'project', 'local'], // CLAUDE.md, skills, MCP as in Claude Code
-        systemPrompt: { type: 'preset', preset: 'claude_code', append: await promptPre(P, k) },
+        enableFileCheckpointing: true, // rewind (2026-12-03): backups before Edit/Write, rewindFilesAt; measured: no slower turn, no extra context
+        extraArgs: chromeAllowed(settingWorld()?.agents) ? { chrome: null } : {}, // Claude in Chrome (2026-12-03, off by default since 0.5.0): the user's real Chrome with logins via the extension's native host; without the extension the server just stays disconnected
+        systemPrompt: { type: 'preset', preset: 'claude_code', append },
         agent: k.agent !== 'lead' ? k.agent : undefined,
         agents: agentsOutsideCwd(P, k.cwd || P.path),
         permissionMode: choice.mode, allowedTools: [...WITHOUT_ASKING, ...(P.allowedTools || [])], disallowedTools: [...(P.withoutTeam ? ['Agent', 'Task'] : []), ...(P.bannedTools || [])], // a floor without a team does not delegate
@@ -2200,7 +2612,11 @@ async function startTurn(k, P, text, obr = [], pr = [], afterEnd = null, { resum
       },
     });
     for await (const u of run.q) {
+      if (u.type === 'system' && u.subtype === 'background_tasks_changed') { run.bg = (u.tasks || []).filter((x) => !x.ambient); if (run.resting) { ozvi(k); quiet(); } continue; } // the whole set every time
       clearTimeout(guard);
+      if (u.type === 'system' && u.subtype === 'init') begun = true;
+      if (run.resting && !u.parent_tool_use_id && (u.type === 'stream_event' || u.type === 'assistant')) awake();
+      if (run.resting) quiet();
       if (u.type === 'command_lifecycle') { lifeMessages(run, u); continue; }
       try { await spracuj(run, u); } catch (e) { console.error('process:', e); }
       if (u.type === 'result') {
@@ -2210,21 +2626,21 @@ async function startTurn(k, P, text, obr = [], pr = [], afterEnd = null, { resum
         for (const x of u.user_message_uuids || (u.user_message_uuid ? [u.user_message_uuid] : [])) delivered(run, x);
         await detectContext(run);
         // the next turn with a message from the queue comes by itself; guard in case the CLI no longer reports the message
-        run.peerInTurn = false; run.betweenTurns = true;
+        run.peerInTurn = false; run.betweenTurns = true; begun = false;
         if (run.pendingApp && !run.stopped && !run.error && !anythingPending()) run.waitOnApp(); // waits for a reply from the Claude app (tool run_in_claude_app or SendMessage to the app)
         // Background employees still running (2026-11-24): we do not close the input, a message from the user goes to the lead right away as
         // a new turn and the employees keep running. The input is closed after the turn result when none is running anymore (or by the guard below).
-        else if (anythingPending()) guard = setTimeout(endInput, 20000);
-        else if (!onBackgroundRunning(run)) endInput();
+        else if (anythingPending()) guard = setTimeout(over, 20000);
+        else if (!onBackgroundRunning(run)) over();
       } else if (!u.parent_tool_use_id && (u.type === 'stream_event' || u.type === 'assistant')) run.betweenTurns = false;
       // the last background employee finished between turns: the CLI usually starts a turn with a notification (its result closes the input),
       // if it does not, the guard closes the input itself
-      if (u.type === 'system' && u.subtype === 'task_notification' && run.betweenTurns && !run.enterEnd && !onBackgroundRunning(run) && !anythingPending()) guard = setTimeout(endInput, 30000);
+      if (u.type === 'system' && u.subtype === 'task_notification' && run.betweenTurns && !run.enterEnd && !onBackgroundRunning(run) && !anythingPending()) { clearTimeout(guard); guard = setTimeout(over, QUIET_MS); }
     }
   } catch (e) { error = e.message; } finally {
-    clearTimeout(guard); clearTimeout(run.appTime); run.appPending = false; if (z.app) z.app = false; endInput();
-    run.active = false; flushDeltas();
-    writeUsage(run); k.endTurn = now(); // background employees finishing, stopped turn
+    clearTimeout(guard); clearTimeout(run.restTime); clearTimeout(run.appTime); run.appPending = false; delete k.waitsApp; if (z.app) z.app = false; endInput();
+    run.active = false; run.bg = []; flushDeltas();
+    writeUsage(run); // background employees finishing, stopped turn
     if (!CLOSING) { // process exit: cards stay pending for the restart (pending-cards.js)
       for (const [id, c] of PENDING) if (c.run === run) c.resolve('zrušené', { behavior: 'deny', message: tl('server.action.cancelled') });
       for (const [id, c] of CARDS) if (c.run === run) { CARDS.delete(id); edit(CONV.get(c.conv), c.i, CANCEL_EDIT(c.type)); }
@@ -2233,24 +2649,20 @@ async function startTurn(k, P, text, obr = [], pr = [], afterEnd = null, { resum
       const sp = messages(kid);
       for (const s of sp) { if (s.writing) edit(CONV.get(kid), s.i, { writing: false }); if (s.type === 'steps' && s.running) edit(CONV.get(kid), s.i, { running: false }); }
     }
-    for (const kid of run.children) { const d = CONV.get(kid); if (d.taskSummary && !messages(kid).some((s) => s.type === 'assistant')) add(d, { type: 'assistant', text: d.taskSummary }); if (['running', 'pending'].includes(LIVE.get(kid)?.status)) { d.duration = now() - d.created; setStatus(d, run.stopped ? 'none' : 'done'); } }
-    k.duration = now() - t0;
     if (run.closedImmediately) error = null; // the CLI was closed by the app (Send now after the turn ended), not an error
-    if (error && !run.stopped) add(k, { type: 'info', text: `⚠️ ${error}`, error: true });
-    if (run.stopped) add(k, { type: 'info', text: tl('server.send.stopped') });
-    const last = messages(k.id).filter((s) => s.type === 'assistant').at(-1);
-    const asks = !afterEnd && !k.scheduled && last && /\?[\s*_)"“”»]*$/.test(last.text) && !isOffer(last.text) && last.i > messages(k.id).length - 3;
-    const cardWaits = !afterEnd && launchCardOpen(k); // run_in_new_session / run_in_claude_app card not clicked yet: waits for the user (2026-11-30)
-    const status = run.error || (error && !run.stopped) ? 'error' : run.stopped ? 'none' : asks || cardWaits ? 'reply' : 'done';
-    k.launchWait = status === 'reply' && cardWaits && !asks ? true : undefined;
-    z.run = null; setStatus(k, status);
-    saveMessages(k.id, true); for (const kid of run.children) saveMessages(kid, true);
-    if (afterEnd) { try { afterEnd({ status, text: last?.text || '' }); } catch (e) { console.error('afterEnd:', e); } }
-    // Scribe after a turn (2026-11-25): only the lead of a floor with notes, not delegated threads, virtual floors, scheduled runs, an error or a stop
-    else if (!k.parent && k.agent === 'lead' && !P.virtual && !k.scheduled && !run.stopped && status !== 'error') scribeAfterTurn(k, P, run);
+    for (const kid of run.children) {
+      const d = CONV.get(kid); if (!d) continue; // trashed meanwhile
+      if (d.taskSummary && !messages(kid).some((s) => s.type === 'assistant')) add(d, { type: 'assistant', text: d.taskSummary });
+      if (!ACTIVE.includes(LIVE.get(kid)?.status)) continue;
+      d.duration = now() - d.created; setStatus(d, run.stopped || run.closedImmediately ? 'none' : d.taskSummary ? 'done' : 'error'); markDelegation(run, d); // no final report = the CLI fell or ended first, the task is not done
+    }
+    z.run = null;
+    if (!run.resting) turnOver(error);
+    else { if (run.stopped) add(k, { type: 'info', text: tl('server.send.backgroundStopped') }); ozvi(k); saveMessages(k.id, true); } // the turn was closed before, only its process has ended now
+    if (k.worktree && !CLOSING) remindCopy(k).catch((e) => console.warn('worktree:', e.message));
     // messages sent after a stop or right after the turn ended: the next turn at once, all together
     const remaining = run.queue.splice(0);
-    if (remaining.length) startTurn(k, P, remaining.map((f) => f.text).filter(Boolean).join('\n\n'), remaining.flatMap((f) => f.image), remaining.flatMap((f) => f.pr));
+    if (remaining.length && !CLOSING) launch(k, P, remaining.map((f) => f.text).filter(Boolean).join('\n\n'), remaining.flatMap((f) => f.image), remaining.flatMap((f) => f.pr));
   }
 }
 
@@ -2309,12 +2721,15 @@ function contentMessages(text, obr, pr) {
   return obr.length ? [...obr.map((o) => ({ type: 'image', source: { type: 'base64', media_type: o.type, data: o.data } })), ...(tx ? [{ type: 'text', text: tx }] : [])] : tx;
 }
 // an employee started with run_in_background is still working (or waiting for approval)
-const onBackgroundRunning = (run) => [...run.children].some((kid) => CONV.get(kid)?.inBackground && ['running', 'pending'].includes(LIVE.get(kid)?.status));
+const onBackgroundRunning = (run) => [...run.children].some((kid) => CONV.get(kid)?.inBackground && ACTIVE.includes(LIVE.get(kid)?.status));
+// shell commands and watchers the agent left running, when nothing else runs with them ([] while an employee or a workflow works: that is still the turn)
+const isProcess = (x) => x.task_type === 'local_bash' || /monitor/.test(x.task_type || '');
+const processes = (run) => (run.bg.every(isProcess) ? run.bg : []);
 function queueToQueue(run, text, obr, pr, immediately) {
   const f = { uuid: crypto.randomUUID(), text, image: obr, pr, time: timeNow() };
   run.queue.push(f);
   // after the result (input closed) or after a stop the CLI accepts nothing: the message goes as a new turn after the run ends
-  if (run.enterEnd || run.stopped) f.afterRun = true;
+  if (run.enterEnd || run.stopped || run.resting) f.afterRun = true;
   else run.insert({ type: 'user', uuid: f.uuid, priority: 'next', message: { role: 'user', content: contentMessages(text, obr, pr) }, parent_tool_use_id: null, session_id: run.k.sid || '' });
   ozvi(run.k);
   if (immediately) interruptForQueue(run);
@@ -2344,7 +2759,7 @@ function interruptForQueue(run) {
   if (run.stopped) return false;
   // The turn already ended and the CLI keeps only a background process (dev server, background employee): messages wait for the end of the run
   // (afterRun) and interrupt has nothing to interrupt. We close the CLI together with the background processes, finally runs the queue as a new turn.
-  if (run.enterEnd) {
+  if (run.enterEnd || run.resting) {
     if (!run.queue.length) return false;
     run.closedImmediately = true; try { run.q?.close(); } catch {}
     return true;
@@ -2406,7 +2821,7 @@ async function spracuj(run, u) {
   if (run.suppress && (u.type === 'stream_event' || u.type === 'assistant')) return; // turn of a cancelled message after a stop
   const kidPre = (parent) => run.convFor.get(parent ?? null) || run.k.id;
   if (run.appPending && (u.type === 'stream_event' || u.type === 'assistant')) { // the CLI waited for a message from the Claude app (or from the user) and a new turn started
-    clearTimeout(run.appTime); run.appPending = false; run.pendingApp = false;
+    clearTimeout(run.appTime); run.appPending = false; run.pendingApp = false; delete run.k.waitsApp;
     const zz = LIVE.get(run.k.id); if (zz?.app) { zz.app = false; ozvi(run.k); }
   }
   if (u.type === 'user' && !u.parent_tool_use_id) { const p = peerFromEvents(u); if (p) addPeer(run, p); } // message from a session in the Claude app: its own bubble, not the user's
@@ -2543,18 +2958,18 @@ function numberThread(rodic, d) {
 function markDelegation(run, d) {
   const rodic = CONV.get(d.parent); if (rodic == null || d.delegateIndex == null) return;
   const status = LIVE.get(d.id)?.status || d.status;
-  edit(rodic, d.delegateIndex, { status: status === 'error' ? 'error' : 'done', ...(d.usage ? { p: toPercent(d.usage) } : {}) });
+  edit(rodic, d.delegateIndex, { status: status === 'error' || status === 'none' ? status : 'done', ...(d.usage ? { p: toPercent(d.usage) } : {}) });
 }
 
-export async function stop(id) {
-  let k = CONV.get(id); while (k?.parent) k = CONV.get(k.parent);
+export async function stop(id, { restart = false } = {}) {
+  const k = rootOf(CONV.get(id));
   const run = k && LIVE.get(k.id)?.run; if (!run) return false;
   wakeups.cancelFor(k.id); // the user stopped the conversation: pending wake_when waits are dropped
   run.stopped = true; run.interrupted = true;
   // messages sent from the queue would be run by the CLI after the interrupt (interrupt does not cancel them): we mark them and interrupt their turn at once (lifeMessages)
   for (const f of run.queue.filter((x) => !x.afterRun)) {
     run.queue.splice(run.queue.indexOf(f), 1); run.cancelled.add(f.uuid);
-    add(k, { type: 'info', text: tl('server.send.unsent', { text: tail(f.text || tl('server.send.attachment'), 300) }) });
+    unsent(run, [f], restart ? 'server.send.unsentRestart' : 'server.send.unsent');
   }
   ozvi(k);
   for (const c of PENDING.values()) if (c.run === run) c.resolve('zrušené', { behavior: 'deny', message: tl('prompt.deny.stopped'), interrupt: true });
@@ -2564,10 +2979,14 @@ export async function stop(id) {
   // Stop = close the CLI together with the background processes.
   const close = () => { try { run.q?.close(); } catch {} };
   if (run.enterEnd || run.appPending || run.betweenTurns) { close(); return true; } // also a run that only waits for a reply from the Claude app (2026-11-16)
-  await run.q?.interrupt().catch(() => {});
-  setTimeout(() => { if (run.active) close(); }, 5000); // guard: interrupt did not end the run (background process)
+  if (!run.q) return true; // the CLI has not started yet, startTurn sees run.stopped
+  setTimeout(() => { if (run.active) close(); }, STOP_MS); // the guard first: interrupt() has no time limit, a stuck CLI never answers it (and a process in the background does not end by it)
+  await Promise.race([Promise.resolve().then(() => run.q.interrupt()).catch(() => {}), wait(STOP_MS)]);
   return true;
 }
+let STOP_MS = 5000; // how long an interrupted CLI has to end by itself
+let QUIET_MS = 30000; // after the last task in the background ended: how long the CLI has to start a turn about it
+const MAX_REST = 4 * 3600e3; // how long a CLI lives only because of a process the agent left running (as long as with a closed input, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS)
 
 // floor state for the City and /api/world: how many conversations are running and waiting
 export function floorState(pid) {

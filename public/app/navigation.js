@@ -94,7 +94,7 @@ export function toggleDistrict(r) {
   document.querySelectorAll('#district button').forEach((b) => b.classList.toggle('on', b.dataset.r === r));
   refreshPanel();
 }
-export function flyToBrain() { if (active !== city) return; if (city.layers) city.flyOn(city.point('Second Brain'), null, 2); else city.flyOn(BRAIN_CENTER.clone().add(new THREE.Vector3(0, -1, 0)), BRAIN_CENTER.clone().add(new THREE.Vector3(8, 4, 14))); toast(t('app.navigation.brain')); }
+export function flyToBrain() { if (active !== city || !SOURCE.brain) return; if (city.layers) city.flyOn(city.point('Second Brain'), null, 2); else city.flyOn(BRAIN_CENTER.clone().add(new THREE.Vector3(0, -1, 0)), BRAIN_CENTER.clone().add(new THREE.Vector3(8, 4, 14))); toast(t('app.navigation.brain')); }
 
 // builds the city anew (at start and after hiring). Since 2026-11-10 only the Model, the Diorama has been removed.
 export function setSkin() {

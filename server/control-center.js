@@ -7,10 +7,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { t } from './i18n.js';
+import { git, changes as changesGit, fileDiff } from './git-changes.js';
 
 export const STARTED = Date.now();
-// git remote hosts that are never pushed to (server.js fills them from world.json `guards.bannedPush`)
-let hostsBan = () => [];
+// git remote hosts that are never pushed to (server.js fills them from world.json `guards.bannedPush`) → { hosts, all }
+let hostsBan = () => ({ hosts: [], all: false });
 export const setPushBan = (f) => { hostsBan = f; };
 // files whose change takes effect only after a server restart
 // files whose change needs a server restart (paths relative to the app root; every module in server/ counts)
@@ -20,26 +21,10 @@ const serverFiles = (root) => { try { return SERVER_FILES.concat(fs.readdirSync(
 const kind = (s) => (s.startsWith('public/app/') || s === 'public/index.html' ? 'app' : isServerFile(s) ? 'server' : s.startsWith('public/') ? 'design' : 'other');
 const error = (message, code = 400) => Object.assign(new Error(message), { code });
 
-function git(cwd, args, { timeout = 10000, max = 8e6 } = {}) {
-  return new Promise((resolve, reject) => execFile('git', ['-c', 'core.quotepath=false', ...args], { cwd, timeout, maxBuffer: max, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } },
-    (e, out, err) => (e ? reject(error(String(err || e.message).trim().split('\n').slice(-3).join('\n'), 500)) : resolve(out))));
-}
-
-// changed files: porcelain -z (on rename the original path follows), +/− from numstat, untracked counted by lines
+// changed files (git-changes.js) with the kind of the city app file, app first
 async function changes(root) {
-  const [st, num] = await Promise.all([git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']), git(root, ['diff', '--numstat', 'HEAD']).catch(() => '')]);
-  const pm = new Map();
-  for (const r of num.split('\n')) { const [p, m, ...s] = r.split('\t'); if (s.length) pm.set(s.join('\t').replace(/^.*=> /, '').replace(/[{}]/g, ''), [p, m]); }
-  const parts = st.split('\0'), out = [];
-  for (let i = 0; i < parts.length; i++) {
-    const x = parts[i]; if (x.length < 4) continue;
-    const xy = x.slice(0, 2), s = x.slice(3);
-    if (xy[0] === 'R' || xy[0] === 'C') i++; // original path
-    let [plus, minus] = pm.get(s) || [0, 0];
-    if (xy === '??') { try { const t = fs.readFileSync(path.join(root, s)); plus = t.length < 2e6 && !t.includes(0) ? String(t).split('\n').length : '-'; } catch {} }
-    out.push({ s, status: xy === '??' ? 'nový' : xy.includes('D') ? 'zmazaný' : xy.includes('R') ? 'premenovaný' : xy.includes('A') ? 'pridaný' : 'zmenený', kind: kind(s), plus: plus === '-' ? null : +plus, minus: minus === '-' ? null : +minus });
-  }
-  return out.sort((a, b) => ['app', 'server', 'design', 'other'].indexOf(a.kind) - ['app', 'server', 'design', 'other'].indexOf(b.kind) || a.s.localeCompare(b.s));
+  const order = ['app', 'server', 'design', 'other'];
+  return (await changesGit(root)).map((z) => ({ ...z, kind: kind(z.s) })).sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || a.s.localeCompare(b.s));
 }
 
 export async function controlCenterState(root) {
@@ -58,11 +43,10 @@ export async function controlCenterState(root) {
 
 // diff of one file from the change list (no other file), a new file as all added lines
 export async function diffControlCenter(root, file) {
-  const z = (await changes(root)).find((x) => x.s === file); if (!z) throw error(t('server.controlCenter.fileNoIsBetweenChanges'), 404);
-  let d;
-  if (z.status === 'nový') { const buf = fs.readFileSync(path.join(root, file)); d = buf.includes(0) ? t('server.controlCenter.binary') : t('server.controlCenter.newFile', { rows: String(buf).split('\n').map((r) => '+' + r).join('\n') }); }
-  else d = await git(root, ['diff', 'HEAD', '--', file]).then((x) => x.split('\n').filter((r) => !/^(diff --git|index |--- |\+\+\+ )/.test(r)).join('\n'));
-  return { file, diff: d.length > 200000 ? d.slice(0, 200000) + t('server.controlCenter.shortened') : d };
+  const list = await changes(root); if (!list.some((x) => x.s === file)) throw error(t('server.controlCenter.fileNoIsBetweenChanges'), 404);
+  const r = await fileDiff(root, file, { list });
+  const d = r.binary ? t('server.controlCenter.binary') : r.diff + (r.cut ? t('server.controlCenter.shortened') : '');
+  return { file, diff: d };
 }
 
 // commit of the selected files, optionally push. Never to hosts from `guards.bannedPush` (world.json).
@@ -81,7 +65,9 @@ export async function commitControlCenter(root, { message, files, push }) {
 async function pushRepo(root) {
   const url = (await git(root, ['remote', 'get-url', 'origin']).catch(() => '')).trim();
   if (!url) throw error(t('server.controlCenter.withoutOrigin'), 409);
-  if (hostsBan().some((h) => h && url.toLowerCase().includes(String(h).toLowerCase()))) throw error(t('server.controlCenter.pushBanned'), 403);
+  const ban = hostsBan();
+  if (ban.all) throw error(t('server.controlCenter.pushWorld'), 403);
+  if (ban.hosts.some((h) => h && url.toLowerCase().includes(String(h).toLowerCase()))) throw error(t('server.controlCenter.pushBanned'), 403);
   const branch = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim();
   if (branch !== 'main') throw error(`Pushuje sa iba vetva main (teraz ${branch || '?'})`, 409);
   await git(root, ['push', '-q', 'origin', 'main'], { timeout: 60000 });

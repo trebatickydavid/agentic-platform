@@ -41,6 +41,7 @@ export function guessLanguage(t) {
 // ---------- elements ----------
 function heightEl(el) {
   if (el.id === 'agText') return ED.o?.height();
+  if (el.classList.contains('kPasteText') && !el.closest('.kPaste')?.classList.contains('open')) { el.style.height = ''; el.scrollTop = 0; return; } // folded: a few lines from the start
   if (!el.offsetParent) return; // hidden (display:none): scrollHeight is 0
   el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px';
 }
@@ -52,13 +53,43 @@ function newBlock(code, language) {
   b.querySelector('.kCode').value = code || '';
   return b;
 }
+// long pasted text (2026-12-03, like the Claude app): a folded block with the first lines, a click unfolds it, sent as plain text
+const PASTE_LINES = 12, PASTE_CHARS = 1500;
+export const longText = (t) => t.split('\n').length >= PASTE_LINES || t.length >= PASTE_CHARS;
+function pasteLabel(t) {
+  const n = t.replace(/\s+$/, '').split('\n').length;
+  return n >= 5 ? tr('app.editor.pastedLines', { n }) : tr('app.editor.pastedChars', { n: t.length });
+}
+function newPaste(t) {
+  const b = document.createElement('div');
+  b.className = 'kPaste';
+  b.innerHTML = `<div class="kPh"><button type="button" class="kFold" title="${esc(tr('app.editor.pasteUnfold'))}"><span class="kPl"></span><span class="kChev">▾</span></button><button type="button" class="kCancel" title="${esc(tr('app.editor.pasteRemove'))}">×</button></div>`
+    + `<textarea class="kPasteText" spellcheck="false"></textarea>`;
+  b.querySelector('.kPasteText').value = t;
+  b.querySelector('.kPl').textContent = pasteLabel(t);
+  return b;
+}
+function togglePaste(b, open = !b.classList.contains('open')) {
+  b.classList.toggle('open', open);
+  b.querySelector('.kFold').title = tr(open ? 'app.editor.pasteFold' : 'app.editor.pasteUnfold');
+  heightEl(b.querySelector('.kPasteText'));
+}
+// inserts long text at the cursor as a folded block: text before stays, text after goes below the block, the cursor continues below
+function insertPaste(textEl, t) {
+  const v = textEl.value, a = textEl.selectionStart, z = textEl.selectionEnd;
+  const ago = v.slice(0, a).replace(/[ \t]*\n*$/, ''), za = v.slice(z).replace(/^\n+/, '');
+  const b = newPaste(t.replace(/^\n+|\s+$/g, '')), n = newText(za);
+  textEl.value = ago; textEl.after(b, n);
+  heightEl(textEl); allHeight(); heightEl(b.querySelector('.kPasteText'));
+  onStart(n);
+}
 function newText(t) {
   const el = document.createElement('textarea');
   el.className = 'kText'; el.rows = 1; el.placeholder = tr('app.editor.textPlaceholder'); el.value = t || '';
   return el;
 }
 const editor = () => $('agEditor');
-const allHeight = () => editor()?.querySelectorAll('.kCode, .kText').forEach(heightEl);
+const allHeight = () => editor()?.querySelectorAll('.kCode, .kText, .kPasteText').forEach(heightEl);
 const onEnd = (el) => { el.focus(); el.selectionStart = el.selectionEnd = el.value.length; };
 const onStart = (el) => { el.focus(); el.selectionStart = el.selectionEnd = 0; };
 
@@ -91,11 +122,14 @@ export function editorText() {
       const code = x.querySelector('.kCode').value.replace(/\s+$/, ''); if (!code.trim()) continue;
       const plot = '`'.repeat(Math.max(3, ...[...code.matchAll(/^\s*(`{3,})/gm)].map((m) => m[1].length + 1)));
       out = out.replace(/\s+$/, '') + (out.trim() ? '\n\n' : '') + plot + (x.dataset.language || '') + '\n' + code + '\n' + plot;
+    } else if (x.classList.contains('kPaste')) {
+      const t = x.querySelector('.kPasteText').value.replace(/\s+$/, ''); if (t.trim()) out = out.replace(/\s+$/, '') + (out.trim() ? '\n\n' : '') + t;
     } else if (x.classList.contains('kText') && x.value.trim()) out = out.replace(/\s+$/, '') + '\n\n' + x.value;
   }
   return out.replace(/^\s*\n/, '').trimEnd(); // empty lines at the start removed, the indentation of the first line stays
 }
-export function setEditor(md) {
+// fold = long text parts become folded paste blocks (opening a conversation with a long draft, re-splitting after a paste)
+export function setEditor(md, fold = false) {
   const el = $('agText'), ed = editor(); if (!el || !ed) return;
   [...ed.children].forEach((x) => { if (x !== el) x.remove(); });
   const r = String(md || '').split('\n'), parts = [{ t: [] }];
@@ -108,12 +142,18 @@ export function setEditor(md) {
     parts.push({ code: code.join('\n'), language: m[2] || '' }, { t: [] });
     i = j;
   }
-  el.value = parts[0].t.join('\n').replace(/\s+$/, '');
+  const first = parts[0].t.join('\n').replace(/\s+$/, '');
+  el.value = fold && longText(first) ? '' : first;
   let last = el;
+  const add = (x) => { last.after(x); last = x; };
+  if (fold && longText(first)) add(newPaste(first.replace(/^\n+/, '')));
   for (const c of parts.slice(1)) {
-    const x = c.t ? newText(c.t.join('\n').replace(/^\n+|\s+$/g, '')) : newBlock(c.code, c.language);
-    last.after(x); last = x;
+    const t = c.t?.join('\n').replace(/^\n+|\s+$/g, '');
+    if (c.t && fold && longText(t)) { add(newPaste(t)); continue; }
+    if (!c.t && last.classList.contains('kPaste')) add(newText('')); // keep pairs [block, text]
+    add(c.t ? newText(t) : newBlock(c.code, c.language));
   }
+  if (last.classList.contains('kPaste')) add(newText(''));
   heightEl(el); allHeight();
 }
 export const refitEditor = () => { const a = $('agText'); if (a) heightEl(a); allHeight(); };
@@ -195,7 +235,7 @@ function keyText(e, el) {
 
 // ---------- paste ----------
 function insertion(e) {
-  const el = e.target; if (!el.matches?.('#agText, .kText, .kCode')) return;
+  const el = e.target; if (!el.matches?.('#agText, .kText, .kCode, .kPasteText')) return;
   const f = [...(e.clipboardData?.items || [])].filter((it) => it.kind === 'file').map((it) => it.getAsFile());
   if (f.length) { e.preventDefault(); e.stopPropagation(); ED.o.addFiles(f); return; }
   const t = (e.clipboardData?.getData('text/plain') || '').replace(/\r\n?/g, '\n');
@@ -206,11 +246,14 @@ function insertion(e) {
   if (/^[ \t]*(`{3,}|~{3,})/m.test(t)) { // markdown with code blocks → split into blocks
     e.preventDefault();
     const a = el.selectionStart; el.setRangeText(t, a, el.selectionEnd, 'end');
-    setEditor(editorText());
+    setEditor(editorText(), true);
     const last = [...editor().querySelectorAll('#agText, .kText')].at(-1); onEnd(last);
     return;
   }
-  if (!looksLikeCode(t)) return;
+  if (!looksLikeCode(t)) {
+    if (el.classList.contains('kPasteText') || !longText(t)) return;
+    e.preventDefault(); insertPaste(el, t); return;
+  }
   e.preventDefault();
   const j = guessLanguage(t); insertBlock(el, t, j);
   const n = el.nextElementSibling?.nextElementSibling; if (n && !n.value) onStart(n); // after pasting you continue with text below the block
@@ -232,15 +275,18 @@ export function initEditor(o) {
     const el = e.target; if (e.isComposing) return;
     if (el.classList.contains('kCode')) return keyCode(e, el);
     if (el.id === 'agText' || el.classList.contains('kText')) keyText(e, el);
+    if (el.classList.contains('kPasteText') && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); ED.o.send(); }
   }, true); // capture: before onkeydown on #agText (panel.js), so that ``` + Enter does not send the message
-  ed.addEventListener('input', (e) => { if (e.target.matches('.kCode, .kText')) heightEl(e.target); });
+  ed.addEventListener('input', (e) => { if (e.target.matches('.kCode, .kText, .kPasteText')) heightEl(e.target); });
+  ed.addEventListener('focusin', (e) => { const p = e.target.closest?.('.kPaste'); if (p && e.target.matches('.kPasteText') && !p.classList.contains('open')) togglePaste(p, true); });
   ed.addEventListener('focusin', (e) => { if (e.target.matches('#agText, .kText')) ED.last = e.target; });
   ed.addEventListener('paste', insertion, true);
   ed.addEventListener('click', (e) => {
     const lang = e.target.closest('.kLang'); if (lang) return openMenu(lang);
-    const zr = e.target.closest('.kCancel'); if (zr) return cancelBlock(zr.closest('.kBlock'));
+    const fo = e.target.closest('.kFold'); if (fo) return togglePaste(fo.closest('.kPaste'));
+    const zr = e.target.closest('.kCancel'); if (zr) return cancelBlock(zr.closest('.kBlock, .kPaste'));
   });
-  ed.addEventListener('mousedown', (e) => { if (e.target.closest('.kLang, .kCancel')) e.preventDefault(); }); // focus stays in the field
+  ed.addEventListener('mousedown', (e) => { if (e.target.closest('.kLang, .kCancel, .kFold')) e.preventDefault(); }); // focus stays in the field
   addEventListener('keydown', (e) => { ED.clean = e.key.toLowerCase() === 'v' && e.shiftKey && (e.metaKey || e.ctrlKey); if (e.key === 'Escape' && ED.menu) { e.stopPropagation(); closeMenu(); } }, true);
   addEventListener('pointerdown', (e) => { if (ED.menu && !ED.menu.contains(e.target) && !e.target.closest('.kLang')) closeMenu(); }, true);
   const kb = $('codeBtn');

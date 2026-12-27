@@ -10,6 +10,7 @@ import { M } from './modules.js';
 import { onConvControlCenter, onEventControlCenter, onChangeApp } from './control-center.js';
 import { canNotify, notify, onChangeNotifications, loadNotifications } from './alerts.js';
 import { setFloorRuns, loadWorkflows } from './workflows.js';
+import { onEventRun } from './run-block.js';
 
 export const CONV_STORE = {
   conv: new Map(), // id → summary { id, sid, floor, agent, title, parent, status, start, context, duration, count, changed, direct }
@@ -18,6 +19,7 @@ export const CONV_STORE = {
   errors: new Map(), // conversation id → load error (not stored as messages, can be retried)
   commands: new Map(), // floor id → { list, when, loading, error } (slash commands, the menu after "/")
   limits: null, connected: false, ver: 0,
+  apps: [], // Claude app sessions in the dispatch (server app-bridge.js, app-sessions.js): [{ sid, title, floor, status, waiting, text, context, guard, at }]
   listen: new Set(), // (type, d) → conversations.js: 'change' (redraw), 'delta' (id, i), 'team', 'limits'
 };
 const taskConv = new Map(); // conversation id → task in WORLD.ulohy
@@ -101,8 +103,16 @@ export const cancelFromQueue = (id, uuid) => api('/api/cancel-from-queue', { id,
 export const permission = (id, decision, message) => api('/api/permission', { id, decision, message });
 export const card = (d) => api('/api/card', d);
 export const messageConv = (action, d) => api('/api/conv/' + action, d); // rename, hide, trash, resolve
+export const sandbox = (d) => api('/api/sandbox', d); // Learn lessons: the Sandbox floor (server/sandbox.js), GET state or POST { action: create | reset | remove }
+export const convChanges = (id, scope) => api(`/api/conv/changes?id=${encodeURIComponent(id)}&scope=${encodeURIComponent(scope || 'all')}`); // Changes in the chat (changes.js, 2026-12-03)
+export const convWorktree = (id) => api(`/api/conv/worktree?id=${encodeURIComponent(id)}`); // own working copy of a conversation (worktree.js, 2026-12-04)
+export const convWorktreeAction = (action, id) => api(`/api/conv/worktree-${action}`, { id }); // action: merge | discard
+export const convDiff = (id, file, scope) => api(`/api/conv/changes-diff?id=${encodeURIComponent(id)}&file=${encodeURIComponent(file)}&scope=${encodeURIComponent(scope || 'all')}`);
 export const messageNewSession = (d) => api('/api/new-session', d); // card "start in a new session" (2026-11-26)
 export const messageApp = (d) => api('/api/claude-app', d); // card "start in the Claude app": the server opens a deep link (2026-11-16)
+// Claude app sessions (app-sessions.js, 2026-12-08): read-only preview and actions open (deep link on the Mac) | resolve | handoff
+export const appSessionView = (sid) => api(`/api/app-sessions/view?sid=${encodeURIComponent(sid)}`);
+export const appSessionAction = (action, d) => api('/api/app-sessions/' + action, d);
 
 // ---------- events ----------
 // navigation from Agentic Notch (event `navigate` { floor (server id), conv }, or ?openFloor=…&openConv=… at start): the same way as a click in the command palette
@@ -149,12 +159,14 @@ function apply(e) {
     }
     case 'notifications': onChangeNotifications(e.status); break; // notification mute changed in another window (⋯ menu)
     case 'limits': CONV_STORE.limits = e.limits; signal('limits', e.limits); break;
+    case 'appSessions': CONV_STORE.apps = e.items || []; signal('change'); break; // Claude app sessions changed (hook event, resolved, guard)
     case 'tool': emit('tool', { k: e.id ?? e.k, n: floorCount(e.floor), conv: e.conv, real: 1 }); break; // tools-bar.js: icon in the bar for 3 s
     case 'app': onChangeApp(e.files); break; // Control Center: frontend change → the app refreshes itself
     case 'file': case 'showFile': CONV_STORE.listen.forEach((f) => f(e.kind, e)); break; // agent wrote a file (file-view.js: refreshes the preview), without KS.ver, so the chat is not redrawn
     case 'workflows': setFloorRuns(e.floor, e.runs); signal('workflows', e); break; // Workflow runs on a floor (workflows.js, server workflow-runs.js)
     case 'control-center': onEventControlCenter(e); break; // server code change or commit → new git state in the bar
     case 'navigate': if (NAV.ready) goNavigate(e); else NAV.pending = e; break; // Agentic Notch: open this floor and conversation (until the app is built it waits in NAV.pending, main.js)
+    case 'run': onEventRun(e); break; // ▶ Run at a bash block: output chunk or status (run-block.js)
     case 'presence': break; // is the City on screen: only for Agentic Notch, the app ignores it
   }
 }
@@ -215,6 +227,7 @@ async function sync() {
     const d = await api('/api/state');
     for (const k of d.conversations) { const old = CONV_STORE.conv.get(k.id); CONV_STORE.conv.set(k.id, { ...old, ...k }); if (old?.status !== k.status) project(k, old); }
     CONV_STORE.limits = d.limits; signal('limits', d.limits);
+    CONV_STORE.apps = d.appSessions || [];
     loadNotifications(); // the mute may have been toggled by another window during the outage
     loadWorkflows(); // Workflow runs may have changed during the outage
   } catch {}
@@ -229,6 +242,7 @@ export async function initConnection() {
     const d = await api('/api/state');
     for (const k of d.conversations) { CONV_STORE.conv.set(k.id, k); if (RUNNING.includes(k.status)) project(k, null); else recent(k); }
     CONV_STORE.limits = d.limits; signal('limits', d.limits);
+    CONV_STORE.apps = d.appSessions || []; // Claude app sessions (server app-bridge.js; an older server without it sends nothing)
     loadWorkflows();
   } catch (e) { console.warn('Mesto agentov: /api/state –', e.message); }
   let was = false;

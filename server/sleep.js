@@ -9,11 +9,11 @@
 // goes to sleep and an alert is sent; back only after the lid is opened or after 10 min without pressure. Degrees are not read (they need sudo and 90 °C is common under load).
 // Guard for both active modes: on battery below 15 % sleep is restored and an alert is sent (macOS + push), released again only after charging above 15 % or on AC power.
 // pmset is called only when the desired state changes (the 20 s tick only reads agent state, battery once per 20 s). On start the state is reconciled, on SIGTERM/SIGINT disablesleep 0 is restored.
-import fs from 'node:fs';
 import { t } from './i18n.js';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { IS_MAC } from './platform.js';
+import { readJson, saveJson } from './store.js';
 
 export const MODES_SLEEP = ['common', 'agents', 'never'];
 const WAITING_MAX = 30 * 60e3; // waiting for the user keeps the Mac awake at most this long from the start of waiting
@@ -31,7 +31,7 @@ let sudo = { ok: null, t: 0 }, bat = { t: 0, v: null }, lid = { t: 0, v: null },
 let overheated = false, overheatedFrom = 0, warnedHeat = false;
 let lastHold = 0, lastSudo = 0, fromReason = '', batteryLow = false, warned = false, wants = false;
 
-const save = () => { if (FILE) { try { fs.writeFileSync(FILE, JSON.stringify(S, null, 2)); } catch (e) { console.warn('spánok:', e.message); } } };
+const save = () => { if (FILE) saveJson(FILE, S); };
 
 // configuration (in production only { data, activity, alert }, the rest for tests with a faked pmset)
 export function setSleep(o = {}) {
@@ -44,7 +44,7 @@ export function setSleep(o = {}) {
   S = { mode: 'common', held: false }; sudo = { ok: null, t: 0 }; bat = { t: 0, v: null }; lid = { t: 0, v: null }; pressure = { t: 0, v: null };
   overheated = false; overheatedFrom = 0; warnedHeat = false;
   lastHold = 0; lastSudo = 0; batteryLow = false; warned = false; wants = false; fromReason = '';
-  if (FILE) { try { const d = JSON.parse(fs.readFileSync(FILE, 'utf8')); if (MODES_SLEEP.includes(d.mode)) S.mode = d.mode; S.held = !!d.held; } catch {} }
+  if (FILE) { const d = readJson(FILE, {}); if (MODES_SLEEP.includes(d.mode)) S.mode = d.mode; S.held = !!d.held; }
   recompute();
   clearInterval(timer); timer = setInterval(() => { try { recompute(); } catch (e) { console.warn('spánok:', e.message); } }, TICK); timer.unref?.();
 }

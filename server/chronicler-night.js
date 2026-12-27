@@ -1,6 +1,6 @@
 // chronicler-night.js – nightly Chronicler (2026-11-25): once a day (23:30) goes through what was decided and done in that day's conversations
 // and tidies up the projects' notes. The server prepares the material WITHOUT Claude (floors with conversations that day, their notes target,
-// today's commits, an excerpt of turns up to MAX_MATERIALS characters, leftover floors carried to the next night, Scribe records), then one Sonnet run (effort medium) on the virtual floor
+// today's commits, an excerpt of turns (City conversations and, since 2026-12-08, Claude app and terminal sessions: app-turns.js) up to MAX_MATERIALS characters, leftover floors carried to the next night, Scribe records), then one Sonnet run (effort medium) on the virtual floor
 // `controlCenter/chronicler` (virtual-floors.js). Clear things it fixes itself, unclear ones it sends as a question via the confirm_question tool (agents.js
 // → addQuestion). Questions are in data/chronicler-questions.json, the app shows them in the Brain (GET /api/brain → questions), the answer goes through
 // a POST to the answer endpoint in the Brain (only a click in the app, not from mobile). After a while (DELAY) the server sends the answers to the Chronicler in one short run.
@@ -15,8 +15,10 @@ import { execFileSync } from 'node:child_process';
 import { error, day, p2 } from './agent-runs.js';
 import { newScheduler } from './scheduler.js';
 import { noteTarget, writeTarget, turnsWindow } from './agents.js';
+import { appTurnsWindow } from './app-turns.js';
 import { unresolvedCards, inTarget, recordsFrom } from './scribe.js';
 import { t } from './i18n.js';
+import { readJson, saveJson } from './store.js';
 
 export const FLOOR = 'control-center/chronicler', TASK = 'chronicler-night';
 export const MODEL = 'claude-sonnet-5-5';
@@ -70,8 +72,8 @@ function commitsWindow(repoPath, from, po) {
 
 // floors left over from earlier nights: [{ date, id }]
 const fileCarry = () => DATA && path.join(DATA, 'chronicler-carry.json');
-function loadCarry() { try { return JSON.parse(fs.readFileSync(fileCarry(), 'utf8')).floors || []; } catch { return []; } }
-function saveCarry(floors) { if (DATA) try { fs.writeFileSync(fileCarry(), JSON.stringify({ floors }, null, 1)); } catch (e) { console.warn('kronikar (presun):', e.message); } }
+function loadCarry() { return (DATA && readJson(fileCarry(), {}).floors) || []; }
+function saveCarry(floors) { if (DATA) saveJson(fileCarry(), { floors }); }
 const daysBetween = (a, b) => Math.round((new Date(`${b}T12:00:00`) - new Date(`${a}T12:00:00`)) / 864e5);
 
 // date YYYY-MM-DD → { date, from, po, floors: [{ id, n, P, c, conv, commits, scribe, day }], unresolved }
@@ -86,7 +88,8 @@ export function collectMaterials(date, z = {}) {
 
 function dayMaterials(date, z, only = null) {
   const from = new Date(`${date}T00:00:00`).getTime(), po = from + 864e5;
-  const turns = (z.turnsWindow || turnsWindow)(from, po), find = z.findFloor || findFloor, target = z.noteTarget || noteTarget;
+  // City conversations + Claude app and terminal sessions (app-turns.js, 2026-12-08); limits and carry-over apply to both
+  const turns = [...(z.turnsWindow || turnsWindow)(from, po), ...(z.appTurnsWindow || appTurnsWindow)(from, po)], find = z.findFloor || findFloor, target = z.noteTarget || noteTarget;
   const by = new Map();
   for (const x of turns) {
     if (x.floor === FLOOR || (only && !only.has(x.floor))) continue;
@@ -119,7 +122,8 @@ export function materialText(d, max = MAX_MATERIALS) {
     if (isOn.length) h += t('prompt.chronicler.scribe', { writes: isOn.map((r) => `- ${isOnText()[r.result] || r.result}${r.text ? `: ${row(r.text, 300)}` : r.reason ? ` (${row(r.reason, 120)})` : ''}`).join('\n') });
     h += t('prompt.chronicler.conversations');
     for (const k of p.conv) {
-      h += t('prompt.chronicler.conv', { title: row(k.title || t('prompt.chronicler.conversationTitle'), 80), conv: k.conv, agent: k.agent && k.agent !== 'lead' ? t('prompt.chronicler.agent', { agent: k.agent }) : '' });
+      h += t('prompt.chronicler.conv', { title: row(k.title || t('prompt.chronicler.conversationTitle'), 80), conv: k.conv, agent: k.agent && k.agent !== 'lead' ? t('prompt.chronicler.agent', { agent: k.agent }) : '',
+        source: k.source ? t(`prompt.chronicler.source.${k.source}`) : '' });
       for (const th of k.turns) h += t('prompt.chronicler.turn', { time: time(th.when), user: block(th.user, 700), assistant: block(th.assistant, 1100).replace(/\n/g, '\n  ') });
     }
     if (out.length + h.length > max) { // trim this block, only list the remaining floors
@@ -176,7 +180,7 @@ export function chroniclerState(t = new Date()) {
 // ---------------------------------------------------------------- questions to confirm (user)
 
 const fileQuestions = () => DATA && path.join(DATA, 'chronicler-questions.json');
-function saveQuestions() { if (DATA) try { fs.writeFileSync(fileQuestions(), JSON.stringify(Q, null, 1)); } catch (e) { console.warn('kronikar (otázky):', e.message); } }
+function saveQuestions() { if (DATA) saveJson(fileQuestions(), Q); }
 function notify() { try { emit({ kind: 'brain', type: 'questions' }); } catch {} }
 
 // confirm_question tool (agents.js): v = { question, options, context, file } → { id } or { error } (the model gets the error)
@@ -254,7 +258,7 @@ async function submit() {
 
 export function setChronicler(o) {
   DATA = o.data; emit = o.emit || emit; findFloor = o.findFloor || null; sendMessage = o.sendMessage || null;
-  try { Q = { questions: [], ...JSON.parse(fs.readFileSync(fileQuestions(), 'utf8')) }; } catch {}
+  Q = { questions: [], ...readJson(fileQuestions(), {}) };
   const hr = Date.now() - 14 * 864e5;
   for (const q of Q.questions) if (q.status === 'pending' && q.when < hr) { q.status = 'cancelled'; q.expired = true; } // unanswered for 14 days
   saveQuestions();

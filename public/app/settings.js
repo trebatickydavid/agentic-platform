@@ -18,8 +18,11 @@ import { refreshPanel, toast } from './panel.js';
 import { SOURCE } from './source.js';
 import { M } from './modules.js';
 import { themePref, chooseTheme } from './theme.js';
+import { startLesson, lessonsDone } from './tour.js';
+import { LESSONS } from './lessons.js';
+import { sandbox } from './api.js';
 
-const CATEGORY_NAMES = ['appearance', 'city', 'chat', 'alerts', 'mac', 'usage', 'floors', 'scheduled', 'devices']; // category name: key app.nastavenia.kat.<k>
+const CATEGORY_NAMES = ['appearance', 'learn', 'city', 'chat', 'alerts', 'mac', 'usage', 'floors', 'scheduled', 'devices']; // category name: key app.nastavenia.kat.<k>
 const ALL_CATEGORIES = CATEGORY_NAMES.map((k) => [k, k]);
 // categories of optional modules: Scheduled tasks belong to Home (agent schedule), Devices to the Mobile module; without the module they are not shown
 let withoutMac = false; // the server (sleep.js) reports available: false outside macOS: the Mac category is not shown
@@ -47,6 +50,13 @@ async function loadNames() { try { const r = await fetch('/api/names', { cache: 
 async function chooseNames(v) {
   const r = await fetch('/api/names', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ interimTitle: v }) }).catch(() => null);
   if (r?.ok) interimTitle = v; else toast(t('app.settings.errorSave'));
+}
+// own copy for parallel conversations (agents.js ownCopyIfNeeded, /api/worktrees); null = not loaded yet
+let worktrees = null;
+async function loadWorktrees() { try { const r = await fetch('/api/worktrees', { cache: 'no-store' }); if (r.ok) { worktrees = !!(await r.json()).enabled; drawControls(); } } catch {} }
+async function chooseWorktrees(v) {
+  const r = await fetch('/api/worktrees', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: v }) }).catch(() => null);
+  if (r?.ok) worktrees = v; else toast(t('app.settings.errorSave'));
 }
 // Mac sleep is held by the server (sleep.js, /api/sleep): common | agents | never; null = not loaded yet
 const SLEEP_DESCRIPTION = () => t('app.settings.n.sleep.description');
@@ -149,6 +159,25 @@ function drawRestart() {
       : `<div class="nsP">${esc(t('app.settings.restart.unavailable'))}</div>`)
     : rs.error ? `<div class="nsP nsRestartErr">${esc(t('app.settings.restart.failed', { error: rs.error }))}</div>` : '';
 }
+// Learn (2026-12-03): one row per lesson (lessons.js) with Quick / Detailed (the live lesson only Start) and a check when done (tour.js LEARN_KEY),
+// the last row resets the Sandbox floor of the live lesson (server/sandbox.js)
+const lessonRows = () => LESSONS.map((x) => ({ category: 'learn', nm: 'lesson-' + x.id, lesson: x }));
+async function resetSandbox() {
+  try { const s = await sandbox(); await sandbox({ action: s.exists ? 'reset' : 'create' }); toast(t(s.exists ? 'app.learn.sandbox.resetDone' : 'app.learn.sandbox.created')); }
+  catch (e) { toast(t('app.learn.sandbox.failed', { error: e.message })); }
+}
+const ICO_DONE = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>';
+function lessonHtml(x) {
+  const done = lessonsDone()[x.id];
+  const mark = done ? `<span class="nsDone" title="${esc(t('app.learn.doneTitle'))}">${ICO_DONE}${esc(t('app.learn.done'))}</span>` : '';
+  if (x.single) return `${mark}<button class="btn ok" data-nsl="detail">${esc(t('app.learn.start'))}</button>`;
+  return `${mark}<button class="btn no" data-nsl="quick">${esc(t('app.learn.quick'))}</button><button class="btn ok" data-nsl="detail">${esc(t('app.learn.detail'))}</button>`;
+}
+const lessonDescription = (x) => `${t(`app.learn.${x.id}.description`)} ${x.single ? t('app.learn.minutes', { n: x.minutes.detail }) : t('app.learn.minutesQD', { q: x.minutes.quick, d: x.minutes.detail })}`;
+// Dock badge (topbar.js applyBadge) and quick input (quick-input.js, address /?quick for a global shortcut)
+const BADGE_KEY = 'city-badge';
+const QUICK_ADDRESS = () => `${location.origin}/?quick`;
+async function copyQuickAddress() { try { await navigator.clipboard.writeText(QUICK_ADDRESS()); toast(t('app.settings.quickInput.copied')); } catch { toast(QUICK_ADDRESS()); } }
 const SETTINGS = [
   { category: 'appearance', nm: 'language', pick: { options: ['en', 'sk'], read: () => language(), write: changeLanguage } },
   { category: 'appearance', nm: 'theme', pick: { options: ['system', 'light', 'dark'], read: () => themePref(), write: chooseTheme } },
@@ -156,6 +185,8 @@ const SETTINGS = [
   { category: 'appearance', nm: 'original',  element: 'originalBtn', prep: true },
   { category: 'appearance', nm: 'day',  element: 'dayBtn' },
   { category: 'appearance', nm: 'time',  element: 'clock' },
+  ...lessonRows(),
+  { category: 'learn', nm: 'sandbox', action: { label: 'app.learn.sandbox.button', click: resetSandbox } },
   { category: 'city', nm: 'rotation',  element: 'rotationBtn', prep: true },
   { category: 'city', nm: 'speed', 
     pick: { options: ['slow', 'medium', 'fast'], read: () => rotationSpeed()[0], write: (v) => { saveLS(SPEED_KEY, v); dispatchEvent(new Event('city-rotation')); } } },
@@ -163,6 +194,8 @@ const SETTINGS = [
   { category: 'city', nm: 'mode',  element: 'mode' },
   { category: 'chat', nm: 'interimTitle', 
     toggle: { read: () => interimTitle ?? true, write: (v) => chooseNames(v) } },
+  { category: 'chat', nm: 'worktrees',
+    toggle: { read: () => worktrees ?? true, write: (v) => chooseWorktrees(v) } },
   { category: 'chat', nm: 'scribe', 
     toggle: { read: () => scribe ?? true, write: (v) => chooseScribe(v) } },
   { category: 'alerts', mobile: true, nm: 'escalation',
@@ -173,6 +206,9 @@ const SETTINGS = [
     action: { label: 'app.settings.escalation.test', click: async () => { if (await sendEscalation({}, '/test')) toast(t('app.settings.escalation.sent')); } } },
   { category: 'alerts', nm: 'bell', 
     pick: { options: ['enabled', 'silent', 'quiet', 'disabled'], read: () => alertState(), write: (v) => chooseAlerts(v) } },
+  { category: 'mac', nm: 'badge',
+    toggle: { read: () => readLS(BADGE_KEY) !== '0', write: (v) => { saveLS(BADGE_KEY, v ? '1' : '0'); dispatchEvent(new Event('city-badge')); } } },
+  { category: 'mac', nm: 'quickInput', action: { label: 'app.settings.quickInput.copy', click: copyQuickAddress } },
   { category: 'mac', nm: 'notch', action: { label: 'app.settings.notch.pair', click: pairNotch } },
   // the house of Agentic Notch (native/notch House.swift) after it was closed: the app handles agentic-notch://house (and starts if it is not running)
   { category: 'mac', nm: 'house', action: { label: 'app.settings.house.show', click: () => { const a = document.createElement('a'); a.href = 'agentic-notch://house'; a.click(); } } },
@@ -200,11 +236,12 @@ const titleN = (n) => t(`app.settings.n.${n.nm}.title`), descriptionN = (n) => t
 const controlHtml = (n) => {
   if (n.pick) { const v = n.pick.read(); return `<div class="nsSelect" role="group">${n.pick.options.map((h) => `<button class="${h === v ? 'on' : ''}" data-nsv="${esc(h)}" aria-pressed="${h === v}">${esc(t(`app.settings.v.${n.nm}.${h}`))}</button>`).join('')}</div>`; }
   if (n.toggle) { const on = !!n.toggle.read(); return `<button class="nmS nsPrep ${on ? 'on' : ''}" data-nsp role="switch" aria-checked="${on}">${on ? t('app.settings.on') : t('app.settings.off')}</button>`; }
+  if (n.lesson) return lessonHtml(n.lesson);
   if (n.action) return `<button class="btn" data-nsa>${esc(t(n.action.label || 'app.settings.open'))}</button>`;
   return '';
 };
 function drawControl(n) { const o = document.querySelector(`#nsWindow .nsR[data-nm="${n.nm}"] .nsOv`); if (o) o.innerHTML = controlHtml(n); }
-const drawControls = () => { for (const n of SETTINGS) if (n.pick || n.toggle) drawControl(n); };
+const drawControls = () => { for (const n of SETTINGS) if (n.pick || n.toggle || n.lesson) drawControl(n); };
 function buildWindow() {
   const el = document.createElement('div'); el.id = 'nsWindow';
   el.innerHTML = `<div class="nsCard box" role="dialog" aria-modal="true" aria-label="${esc(t('app.settings.title'))}">
@@ -216,7 +253,7 @@ function buildWindow() {
     if (!categories().some(([k]) => k === n.category)) continue; // row of a disabled module
     if (n.mobile && !SOURCE.modules.mobile) continue; // needs the phone (push), hidden without the mobile module
     const r = document.createElement('div'); r.className = 'nsR'; r.dataset.nm = n.nm;
-    r.innerHTML = `<div class="nsTx"><div class="nsN">${esc(titleN(n))}</div><div class="nsP">${esc(n.nm === 'sleep' ? SLEEP_DESCRIPTION() : descriptionN(n))}</div></div><div class="nsOv">${controlHtml(n)}</div>`;
+    r.innerHTML = `<div class="nsTx"><div class="nsN">${esc(n.lesson ? t(`app.learn.${n.lesson.id}.title`) : titleN(n))}</div><div class="nsP">${esc(n.lesson ? lessonDescription(n.lesson) : n.nm === 'sleep' ? SLEEP_DESCRIPTION() : descriptionN(n))}</div></div><div class="nsOv">${controlHtml(n)}</div>`;
     const p = n.element && $(n.element);
     if (p) { if (n.prep) { p.classList.add('nsPrep'); p.setAttribute('role', 'switch'); } r.querySelector('.nsOv').append(p); }
     el.querySelector(`.nsSec[data-category="${n.category}"]`).append(r);
@@ -236,6 +273,7 @@ function buildWindow() {
     if (v && n.pick) { await n.pick.write(v.dataset.nsv); return drawControl(n); }
     if (e.target.closest('[data-nsp]') && n.toggle) { await n.toggle.write(!n.toggle.read()); return drawControl(n); }
     if (e.target.closest('[data-nsa]') && n.action) return n.action.click();
+    const ln = e.target.closest('[data-nsl]'); if (ln && n.lesson) { closeWindow(); return startLesson(n.lesson.id, ln.dataset.nsl); }
   });
   el.addEventListener('keydown', (e) => { // the scheduled task row is a div with role=button: Enter and space act as a click
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('div[data-vb]')) { e.preventDefault(); e.target.click(); }
@@ -297,7 +335,7 @@ function showCategory(k) {
   if (k === 'mac') { drawNotch(); loadNotch(); notch.timer = setInterval(() => { if ($('nsWindow')?.classList.contains('on') && !document.hidden) loadNotch(); else if (!$('nsWindow')?.classList.contains('on')) { clearInterval(notch.timer); notch.timer = 0; } }, 10000); }
 }
 export function openSettings(category) {
-  close(); $('nsWindow').classList.add('on'); showCategory(category || readLS(CATEGORY_KEY)); drawControls(); loadSaving(); loadNames(); loadScribe(); loadSleep(); loadEscalation();
+  close(); $('nsWindow').classList.add('on'); showCategory(category || readLS(CATEGORY_KEY)); drawControls(); loadSaving(); loadNames(); loadWorktrees(); loadScribe(); loadSleep(); loadEscalation();
 }
 export function closeWindow() { $('nsWindow')?.classList.remove('on'); }
 

@@ -129,7 +129,7 @@ Offer them one at a time, only if they make sense for the user's system.
 |---|---|---|
 | **Background service** (the server starts after login and restarts itself) | macOS | `bash launchd/install.sh` (fills in the template, does not start the service, prints the commands to turn it on) |
 | **City lock** (Touch ID or the Mac password, on by default) | macOS | the Command Line Tools (`mac.xcodeTools` in the check, `xcode-select --install`). Without them the app runs unlocked and says so in the log. `"lock": false` in `world.json` turns it off, `true` keeps it on in any case |
-| **Dictation** (microphone in the message field, transcribed locally with Whisper on the Apple chip) | macOS with Apple silicon | `uv` and `ffmpeg`; the model downloads on first use (about 1.5 GB) |
+| **Dictation** (microphone in the message field, transcribed locally with Whisper on the Apple chip) | macOS with Apple silicon | `uv` and `ffmpeg`; the model downloads on first use (about 3 GB) |
 | **App check** `npm run check` (only if the user will change the city's code) | all | `npx playwright install chromium` (about 150 MB). The check opens the app in Chromium, so it needs a **running server**: run it only after step 11 (`npm start`), on another port `npm run check -- http://localhost:5050`. |
 | **Home, Mail, Mobile** | | in preparation, leave `modules` at `false` |
 
@@ -198,7 +198,7 @@ Register-ScheduledTask -TaskName "AgenticPlatform" -Action $a -Trigger $t -Descr
 
 ## 12. First steps (a short tour)
 
-Walk the user through this, one sentence each, and point to `docs/USAGE.md`:
+First open the app for the user in the browser (`http://127.0.0.1:4747`) so the tour happens in it, not only as text in the terminal. Start with the table "How it works in one minute" from `docs/USAGE.md`, above all the sentence: a floor = a project folder, the lead = Claude Code started in that folder, a task belongs on the floor of the project it is about. Then walk the user through "Your first 10 minutes" on their own project: they click and type, you only advise. Finally sum up, one sentence each:
 
 1. The city shows their buildings. Drag to rotate, wheel to zoom, click a floor to open its office.
 2. In the office, give the lead a short task. When writing or running a command, the agent asks for approval with a card (Allow / Reject). Permission mode, model and effort are next to the message field.
@@ -212,7 +212,8 @@ Finally tell the user that the setup can be changed any time with "change the ci
 
 | Problem | Cause and fix |
 |---|---|
-| `EADDRINUSE` on `npm start` | Port 4747 is used by another server (also the service). `PORT=5050 npm start`, or stop the other one. |
+| `Port 4747 is taken` on `npm start` | Another server uses it (also the service). Nothing was started. `PORT=5050 npm start`, or stop the other one. |
+| The app says that `world.json` cannot be read | A typo in the file. The last valid settings stay in force until you fix it; when none are known, agents cannot push anywhere. |
 | An agent reports 401 or "not logged in" | `claude auth login` in a terminal, then `claude auth status`. |
 | The city is empty | `world.json` is missing or the paths in `root` are wrong. `node server/build-world.js` prints buildings and warnings. A building without floors is not built. |
 | A project is missing from the tower | It is in the archive, hidden, or the building has more than `maxFloors` floors. For the floor set `"archive": false` in `floors`. |

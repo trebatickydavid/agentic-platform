@@ -33,6 +33,13 @@ A catalog of everything the city can do. During setup the AI explains from here 
 | **Dispatch** | Write free text with several tasks; the city splits it, suggests a floor and an agent for each, and you start them all at once or later. | done | |
 | **Workroom** | All conversations of the city on one screen without 3D (key W). | done | |
 | **Search** | ⌘K: floors, conversations, agents. | done | |
+| **Learn** | Lessons right in the app: a quick or a detailed tour and a live lesson with a real agent in a practice folder (Settings › Learn). | done | the live lesson uses a few tokens |
+| **Changes** | Uncommitted changes of the project, or only those of the conversation, file by file with the diff. | done | the project in git |
+| **Rewind** | Returns the files and the conversation to the state before your message. | done | not for files changed by a command |
+| **Run a command** | ▶ Run at a command in the answer: it runs in the project folder with live output, only by your click. | done | Windows: needs Git Bash |
+| **Own copy for parallel work** | A second conversation in the same repository gets its own git worktree, then Merge or Discard. | done | Settings › Chat |
+| **Instructions and memory** | Which `CLAUDE.md` files the floor's agents load and what Claude Code remembered about the project; you can delete a memory or turn it into a rule. | done | |
+| **Browser** | Agents can use your Chrome, with your logins, through the Claude in Chrome extension. | done | off; turn on with `"chrome": true` in `agents` |
 | **Continue in the terminal** | Copies the `claude --resume` command for the open conversation. | done | |
 
 ## Control center

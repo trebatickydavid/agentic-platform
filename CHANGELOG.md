@@ -2,6 +2,18 @@
 
 Every release has its own version (a `vX.Y.Z` tag in the repository). Update with `npm run update`, which downloads only the changes and shows you what is new. Y goes up with new features, Z with fixes.
 
+## 0.5.0 (2026-12-27)
+
+- **Learn:** on the first start the app offers a quick tour, a detailed one or a live lesson with a real agent in a practice folder. An empty floor suggests first tasks, and the guide starts with how it works in one minute. The lessons stay in Settings › Learn.
+- **See and undo what an agent did:** Changes in the conversation shows the changed files with their diff (a project in git), and Rewind under your message returns the files and the conversation to the state before it.
+- **Chat:** ▶ Run at a command in the answer (only by your click), @ adds a file, long pasted text folds, cards and quick replies can be closed, previews of PDF and, on macOS, of Word, Excel and PowerPoint. Dictation (macOS) writes while you speak, also in English; its more accurate model downloads about 3 GB on first use.
+- **Two conversations in one repository** no longer get in each other's way: the second one works in its own copy, which you merge or discard. You can turn it off in Settings › Chat.
+- **Instructions and memory** of a floor are visible: which `CLAUDE.md` files its agents load and what Claude Code remembered.
+- **Your data is safer:** a copy every day and `npm run restore` to go back, a damaged file is replaced from the last good copy, and a second server over the same data does not start ("Port 4747 is taken").
+- Stop also ends a process an agent left in the background, and a restart of the server waits for agents that are working.
+- Agents can use your Chrome with your logins through the Claude in Chrome extension. It is off until you put `"agents": { "chrome": true }` into `world.json`.
+- Fixed: without a Brain in `world.json` the city showed a sample one with invented notes.
+
 ## 0.4.2 (2026-12-25)
 
 - **macOS: a new installation can be unlocked.** The Touch ID helper was missing from the package, so a fresh copy stayed locked. Without the Command Line Tools the lock now stays off and the log says how to turn it on (`lock` in `world.json`). If you added `lock/unlock.swift` yourself, move it away before you update.
